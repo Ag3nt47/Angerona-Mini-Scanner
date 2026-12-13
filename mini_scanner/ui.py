@@ -28,7 +28,7 @@ from .review import ReviewDialog
 from .scans import Cancelled, ScanBatch, command, describe_zero, load_review, process_data, public_report, stop_miner, store_review
 from .signal_bridge import SignalBridge, executable
 from .storage import ASSETS, cleanup_temporary, data_dir, sha256_file, write_json
-from .themeui import bind_hover, describe, tooltip_text
+from .themeui import bind_hover, describe, install_hover_descriptions, tooltip_text
 from .tools import APP_REPO, ZERO_REPO, Tools, Update, check_app, pack_id, repo_name
 
 PLATFORM = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(platform.system(), platform.system())
@@ -62,6 +62,7 @@ class ScanCard(QWidget):
         self.state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         grid.addWidget(self.state, 0, 2)
         self.track = Track()
+        describe(self.track, f"Measured workflow progress for {scanner.name}.")
         grid.addWidget(self.track, 2, 0, 1, 3)
         self.now = label("", "MiniTask")
         grid.addWidget(self.now, 3, 0, 1, 2)
@@ -80,6 +81,8 @@ class ScanCard(QWidget):
     def display(self, progress):
         self.state.setText(STATE_NAMES[progress.state])
         self.state.setStyleSheet(f"color: {STATE_COLORS[progress.state]}; font-weight: 700;")
+        describe(self.state, f"{self.scanner.name} status · {STATE_NAMES[progress.state]}.")
+        describe(self.percent, f"{self.scanner.name} overall workflow progress.")
         self.percent.setText("—" if progress.state == "unavailable" else f"{progress.overall}%")
         self.track.set_value(progress.overall)
         current = f"{progress.current}%" if progress.current is not None else "—"
@@ -148,6 +151,7 @@ class MiniWindow(QMainWindow):
         self.saved_timer.timeout.connect(self._refresh_review)
         self.saved_timer.start()
         self._set_tool_list()
+        install_hover_descriptions(self)
         self.refresh = QTimer(self, interval=4 * 60 * 60 * 1000)
         self.refresh.timeout.connect(self._check_updates)
         self.refresh.start()

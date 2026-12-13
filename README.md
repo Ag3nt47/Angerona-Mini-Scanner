@@ -77,6 +77,7 @@ Guidance is displayed for review.
 [See a completed scan](docs/demos/scan-results.png) ·
 [See the full-path file tree](docs/demos/finding-file-tree.png) ·
 [See the Add tool menu](docs/demos/add-tool.png) ·
+[See a hover description](docs/demos/hover-description.png) ·
 [See GitHub update progress](docs/demos/tool-updates.png) ·
 [See Signal messaging](docs/demos/signal.png)
 
