@@ -44,6 +44,11 @@ BINARY_NAMES = {"yara": "yr", "gitleaks": "gitleaks", "osv": "osv-scanner",
 MAX_EXTRACT = 128 * 1024 * 1024
 
 
+def binary_limit(key):
+    # The Linux osquery archive contains a substantially larger native binary.
+    return 350 * 1024**2 if key == "osquery" else MAX_EXTRACT
+
+
 @dataclass(frozen=True)
 class Asset:
     tag: str
@@ -150,7 +155,7 @@ def fetch(asset, path, report, stop):
         raise ValueError("GitHub asset size or digest did not match.")
 
 
-def unpack_one(archive, expected, destination):
+def unpack_one(archive, expected, destination, *, limit=MAX_EXTRACT):
     def accepted(name):
         path = Path(name.replace("\\", "/"))
         return path.name == expected and not path.is_absolute() and ".." not in path.parts
@@ -158,14 +163,14 @@ def unpack_one(archive, expected, destination):
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as source:
             members = [member for member in source.infolist() if accepted(member.filename) and not member.is_dir()]
-            if len(members) != 1 or not 0 < members[0].file_size <= MAX_EXTRACT:
+            if len(members) != 1 or not 0 < members[0].file_size <= limit:
                 raise ValueError("Unexpected ZIP release layout.")
             with source.open(members[0]) as payload, destination.open("xb") as output:
                 shutil.copyfileobj(payload, output, 128 * 1024)
     else:
         with tarfile.open(archive, "r:gz") as source:
             for member in source:
-                if accepted(member.name) and member.isfile() and 0 < member.size <= MAX_EXTRACT:
+                if accepted(member.name) and member.isfile() and 0 < member.size <= limit:
                     with source.extractfile(member) as payload, destination.open("xb") as output:
                         shutil.copyfileobj(payload, output, 128 * 1024)
                     return
@@ -250,6 +255,7 @@ class AdvancedTools:
         emit(Update(key, name, "found", f"New Update Found · {', '.join(stamps)}", link=release))
         identity = identity_for(files)
         destination = self.root / f"{key}-{identity}"
+        limit = binary_limit(key)
         with tempfile.TemporaryDirectory(prefix=f".{key}-", dir=self.root) as temp:
             workspace = Path(temp)
             active = workspace / "active"
@@ -275,7 +281,7 @@ class AdvancedTools:
                     archive.rename(binary)
                 elif key == "osquery":
                     upstream = "osqueryd" if sys.platform != "win32" else binary.name
-                    unpack_one(archive, upstream, binary)
+                    unpack_one(archive, upstream, binary, limit=limit)
                 elif key in {"hayabusa", "lynis"}:
                     install_tree(key, archive, active, binary, tag)
                 else:
@@ -299,14 +305,14 @@ class AdvancedTools:
                 raise InterruptedError("Installation cancelled.")
             fingerprint = tree_digest(active) if key in {"lynis", "hayabusa"} else None
             if destination.exists():
-                if (sha256_file(destination / binary.name, MAX_EXTRACT) != sha256_file(binary, MAX_EXTRACT)
+                if (sha256_file(destination / binary.name, limit) != sha256_file(binary, limit)
                         or fingerprint and tree_digest(destination) != fingerprint):
                     raise ValueError("Existing tool files differ from the verified download.")
             else:
                 os.rename(active, destination)
             write_json(self.root / f"{key}.json", {
                 "id": identity, "asset_id": identity, "versions": stamps, "tree": fingerprint,
-                "binary_sha256": sha256_file(destination / binary.name, MAX_EXTRACT),
+                "binary_sha256": sha256_file(destination / binary.name, limit),
                 "rules_sha256": sha256_file(destination / "compiled.yarc", MAX_EXTRACT) if key == "yara" else None,
             })
         emit(Update(key, name, "installed", f"Installed {', '.join(stamps)}", 100, 100, release))

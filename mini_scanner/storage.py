@@ -70,8 +70,16 @@ def cleanup_temporary(root: Path) -> tuple[int, int]:
 
     now = time.time()
     entries, failures = 0, 0
+    update_dir = root / "app-updates"
+    try:
+        pending = read_json(update_dir / "pending.json", 8192)["asset"]
+        inactive = r"[a-f0-9]{64}" if isinstance(pending, str) else r"(?!)"
+    except FileNotFoundError:
+        pending, inactive = None, r"[a-f0-9]{64}"
+    except (OSError, ValueError, TypeError, KeyError):
+        pending, inactive = None, r"(?!)"
     for directory, prefix, folders in (
-        (root / "app-updates", r"\.stage-[a-zA-Z0-9_]{8}", True),
+        (update_dir, rf"\.stage-[a-zA-Z0-9_]{{8}}|{inactive}", True),
         (root / "scratch", r"(?:zero|zero-probe|yara|gitleaks|clam|osv|osquery|hayabusa|lynis)-[a-zA-Z0-9_]{8}", True),
         (root / "tools", r"\.download-[a-zA-Z0-9_]{8}", False),
         (root / "advanced", r"\.(?:yara|gitleaks|osv|osquery|hayabusa|lynis)-[a-zA-Z0-9_]{8}", True),
@@ -81,7 +89,7 @@ def cleanup_temporary(root: Path) -> tuple[int, int]:
         try:
             with os.scandir(directory) as items:
                 for item in items:
-                    if not re.fullmatch(prefix, item.name) or item.is_symlink():
+                    if not re.fullmatch(prefix, item.name) or item.is_symlink() or (directory == update_dir and item.name == pending):
                         continue
                     try:
                         info = item.stat(follow_symlinks=False)

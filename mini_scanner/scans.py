@@ -757,7 +757,7 @@ def file_scope(stop):
 
 
 def scan_advanced(update, stop, tools, key):
-    from .advanced import AdvancedTools, MAX_EXTRACT, locate_clam
+    from .advanced import AdvancedTools, MAX_EXTRACT, binary_limit, locate_clam
     from .response import user_file
 
     if elevated():
@@ -771,7 +771,7 @@ def scan_advanced(update, stop, tools, key):
         if not entry:
             return Result("limited", "The installed scanner files are unavailable.")
         binary = entry["binary"]
-        if sha256_file(binary, MAX_EXTRACT) != entry["binary_sha256"]:
+        if sha256_file(binary, binary_limit(key)) != entry["binary_sha256"]:
             return Result("error", "Scanner binary no longer matches its verified installation.")
         if key in {"osv", "osquery", "hayabusa", "lynis"}:
             from .archives import tree_digest
