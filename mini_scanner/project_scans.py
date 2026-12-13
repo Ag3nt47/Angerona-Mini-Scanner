@@ -1,6 +1,7 @@
 """Read-only adapters for curated endpoint and dependency tools."""
 from pathlib import Path
 import json
+import os
 import re
 
 from .storage import read_json, scratch_dir
@@ -70,9 +71,12 @@ def scan(key, entry, root, update, stop):
                           else "Read-only endpoint inventory is available in scanner details.", findings)
         if key == "lynis":
             report = work / "report.dat"
+            bundle = entry["binary"].parent
             update(20, None, "Auditing local hardening settings")
-            status, _ = command([binary, "audit", "system", "--quick", "--no-colors", "--no-log",
-                                 "--report-file", str(report)], stop, work=work, cwd=entry["binary"].parent, timeout=260,
+            # Lynis expands its profile and report paths without shell quoting.
+            status, _ = command([binary, "audit", "system", "--usecwd", "--profile", "./default.prf",
+                                 "--quick", "--no-colors", "--no-log", "--report-file", os.path.relpath(report, bundle)],
+                                stop, work=work, cwd=bundle, timeout=260,
                                 budget=100 * 1024**2)
             if status or not report.is_file() or report.stat().st_size > 2 * 1024**2:
                 return Result("limited", "Lynis did not return a usable audit report.")

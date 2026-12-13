@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from mini_scanner import app_updates, patches, tools
-from mini_scanner.advanced import Asset, curated_assets, release_asset
+from mini_scanner import app_updates, patches, project_scans, tools
+from mini_scanner.advanced import AdvancedTools, Asset, curated_assets, release_asset
 from mini_scanner.archives import tree_digest, unpack
 
 
@@ -66,6 +66,38 @@ class ArchiveTests(unittest.TestCase):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_lynis_uses_the_verified_bundle_from_a_path_with_spaces(self):
+        release = Asset("3.1.7", "lynis.tar.gz", "", 1, "f" * 64)
+
+        def create_bundle(_key, _archive, _active, binary, _tag):
+            binary.write_text("fixture")
+
+        def fetch_fixture(_asset, archive, _progress, _stop):
+            archive.write_bytes(b"a")
+
+        def version_probe(argv, _stop, *, work, timeout):
+            self.assertEqual(argv[1:], ["--version", "--usecwd"])
+            self.assertEqual(Path(argv[0]).parent, work)
+            return 0, release.tag
+
+        def audit(argv, _stop, *, work, cwd, timeout, budget):
+            self.assertIn("--usecwd", argv)
+            self.assertEqual(Path(argv[0]).parent, cwd)
+            self.assertEqual(argv[argv.index("--profile") + 1], "./default.prf")
+            self.assertNotIn(" ", argv[-1])
+            self.assertEqual((cwd / argv[-1]).resolve(), (work / "report.dat").resolve())
+            (work / "report.dat").write_text("suggestion[]=TEST|Sample hardening finding\n")
+            return 0, ""
+
+        with tempfile.TemporaryDirectory(prefix="Mini Scanner ") as folder, patch(
+                "mini_scanner.advanced.install_tree", create_bundle), patch("mini_scanner.advanced.fetch", fetch_fixture), patch(
+                "mini_scanner.scans.command", audit):
+            root = Path(folder)
+            manager = AdvancedTools(root)
+            manager.check("lynis", lambda _: None, threading.Event(), assets=(release,), run=version_probe)
+            result = project_scans.scan("lynis", manager.get("lynis"), root, lambda *_: None, threading.Event())
+            self.assertEqual(result.state, "review")
+
     def test_public_github_metadata_requires_digest_for_the_selected_asset(self):
         digest = "a" * 64
         fragment = f'''<li><a href="/vendor/tool/releases/download/v2.0.0/other">Other</a>

@@ -289,9 +289,9 @@ class AdvancedTools:
                     unpack_one(archive, binary.name if index == 0 else "yara-rules-core.yar", target)
             binary.chmod(0o700)
             emit(Update(key, name, "installing", "Verifying engine", 100, 35, release))
-            probe = {"gitleaks": ["version"], "lynis": ["show", "version"], "hayabusa": ["help"]}
+            probe = {"gitleaks": ["version"], "lynis": ["--version", "--usecwd"], "hayabusa": ["help"]}
             argv = [str(binary), *probe.get(key, ["--version"])]
-            status, console = run(argv, stop, work=active, timeout=25)
+            status, console = run(argv, stop, work=active, timeout=65)
             if status != 0 or tag.removeprefix("v") not in console:
                 raise ValueError("The downloaded scanner failed its version check.")
             if key == "yara":
