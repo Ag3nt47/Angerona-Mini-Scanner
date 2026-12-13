@@ -14,8 +14,35 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: desktop-packages-${{ inputs.release_tag || github.ref_name }}
+
 jobs:
+  release-draft:
+    if: startsWith(github.ref, 'refs/tags/mini-scanner-v') || startsWith(inputs.release_tag, 'mini-scanner-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      draft: ${{ steps.stage.outputs.draft }}
+    steps:
+      - id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --draft --verify-tag \
+              --title "Angerona Mini Scanner ${RELEASE_TAG#mini-scanner-v}" \
+              --notes "Desktop packages for macOS, Windows, and Linux. See the README for operating system requirements and the Angerona SpywareGuard integration."
+          fi
+          gh release view "$RELEASE_TAG" --json isDraft --jq '"draft=\(.isDraft)"' >> "$GITHUB_OUTPUT"
   package:
+    needs: release-draft
+    if: ${{ !cancelled() && (needs.release-draft.result == 'success' || needs.release-draft.result == 'skipped') }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +61,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.release_tag || github.ref }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -45,31 +73,40 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: python scripts/build.py --archive ${{ matrix.target }}
       - run: python -m scripts.smoke_package --archive ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - if: needs.release-draft.result == 'skipped'
+        uses: actions/upload-artifact@v4
         with:
           name: Angerona-Mini-Scanner-${{ matrix.target }}
           path: dist/Angerona-Mini-Scanner-${{ matrix.target }}.*
           if-no-files-found: error
+      - name: Upload to the draft release
+        if: needs.release-draft.outputs.draft == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          shopt -s nullglob
+          packages=(dist/Angerona-Mini-Scanner-"$TARGET".*)
+          test "${#packages[@]}" -gt 0
+          gh release upload "$RELEASE_TAG" --clobber "${packages[@]}"
   release:
-    if: startsWith(github.ref, 'refs/tags/mini-scanner-v') || startsWith(inputs.release_tag, 'mini-scanner-v')
-    needs: package
+    if: needs.release-draft.outputs.draft == 'true'
+    needs: [release-draft, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: packages
-          merge-multiple: true
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            exit 0
-          fi
-          gh release create "$RELEASE_TAG" --verify-tag --title "Angerona Mini Scanner ${RELEASE_TAG#mini-scanner-v}" \
-            --notes "Standalone desktop packages for macOS, Windows, and Linux. See the README for platform requirements and the Angerona SpywareGuard integration." \
-            packages/*
+          assets=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | select(.size > 0) | .name')
+          for suffix in macos-x64.zip macos-arm64.zip linux-x64.tar.gz windows-x64.zip windows-x64.exe; do
+            grep -Fxq "Angerona-Mini-Scanner-$suffix" <<< "$assets"
+          done
+          gh release edit "$RELEASE_TAG" --draft=false --latest
