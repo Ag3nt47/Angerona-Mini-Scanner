@@ -1,0 +1,2 @@
+0b6df5f02c6b13256b735bfb55c1ef0a31ff0c762550910be9f66b4f5090dafb  zero-breach-toolkit.py
+7584039248ec20d658a75d438ec4c0c50f3d7cf2dba5d445e97c04af0dea79f5  archivegenocide-signing-key.asc

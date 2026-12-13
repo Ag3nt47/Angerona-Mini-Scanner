@@ -1,0 +1,64 @@
+name: Desktop packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'mini-scanner-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            target: macos-x64
+          - runner: macos-15
+            target: macos-arm64
+          - runner: windows-2022
+            target: windows-x64
+          - runner: ubuntu-22.04
+            target: linux-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0
+      - run: python -m pip install -r requirements-build.txt
+      - run: python scripts/build.py --archive ${{ matrix.target }}
+      - run: python scripts/smoke_package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Angerona-Mini-Scanner-${{ matrix.target }}
+          path: dist/Angerona-Mini-Scanner-${{ matrix.target }}.*
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/mini-scanner-v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" --verify-tag --title "Angerona Mini Scanner ${RELEASE_TAG#mini-scanner-v}" \
+            --notes "Standalone desktop packages for macOS, Windows, and Linux. See the README for platform requirements and the Angerona SpywareGuard integration." \
+            packages/*

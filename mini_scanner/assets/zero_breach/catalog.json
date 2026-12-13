@@ -1,0 +1,207 @@
+{
+  "schema": 1,
+  "tool_id": "zero-breach",
+  "name": "Zero Breach Toolkit",
+  "version": "3.0.2",
+  "repository": "https://github.com/interplains/Zero-Breach-Toolkit",
+  "commit": "2525377788feb8335052ba08981f37239091307a",
+  "release": "https://github.com/interplains/Zero-Breach-Toolkit/releases/tag/v3.0.2",
+  "artifact": {
+    "path": "engine.py",
+    "upstream_path": "zero-breach-toolkit.py",
+    "bytes": 7879062,
+    "sha256": "0b6df5f02c6b13256b735bfb55c1ef0a31ff0c762550910be9f66b4f5090dafb",
+    "source_url": "https://github.com/interplains/Zero-Breach-Toolkit/releases/download/v3.0.2/zero-breach-toolkit.py",
+    "release_asset_id": 748681535,
+    "size": 7879062,
+    "download_url": "https://github.com/interplains/Zero-Breach-Toolkit/releases/download/v3.0.2/zero-breach-toolkit.py"
+  },
+  "files": [
+    {
+      "path": "engine.py",
+      "upstream_path": "zero-breach-toolkit.py",
+      "bytes": 7879062,
+      "sha256": "0b6df5f02c6b13256b735bfb55c1ef0a31ff0c762550910be9f66b4f5090dafb",
+      "source_url": "https://github.com/interplains/Zero-Breach-Toolkit/releases/download/v3.0.2/zero-breach-toolkit.py",
+      "release_asset_id": 748681535,
+      "size": 7879062,
+      "download_url": "https://github.com/interplains/Zero-Breach-Toolkit/releases/download/v3.0.2/zero-breach-toolkit.py"
+    },
+    {
+      "path": "LICENSE",
+      "upstream_path": "LICENSE",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "git_blob_sha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+      "source_url": "https://raw.githubusercontent.com/interplains/Zero-Breach-Toolkit/2525377788feb8335052ba08981f37239091307a/LICENSE"
+    },
+    {
+      "path": "NOTICE",
+      "upstream_path": "NOTICE",
+      "bytes": 7937,
+      "sha256": "a8743ef451851a6153b65d35fda71874c4082aa80fca51c03a139946190a74e4",
+      "git_blob_sha1": "5a571da42f087c108081721a28666f3d8da7cf12",
+      "source_url": "https://raw.githubusercontent.com/interplains/Zero-Breach-Toolkit/2525377788feb8335052ba08981f37239091307a/NOTICE"
+    },
+    {
+      "path": "PRIVACY.md",
+      "upstream_path": "PRIVACY.md",
+      "bytes": 15045,
+      "sha256": "03de7a853719334b1fc994f5fcebb7146c5434e3fcf1b74790cd96d76e1fda87",
+      "git_blob_sha1": "806a4d9f934aba9ff22f78c6163db1ac307747ab",
+      "source_url": "https://raw.githubusercontent.com/interplains/Zero-Breach-Toolkit/2525377788feb8335052ba08981f37239091307a/PRIVACY.md"
+    },
+    {
+      "path": "iocs/LICENSE.md",
+      "upstream_path": "iocs/LICENSE.md",
+      "bytes": 6249,
+      "sha256": "d4522d4bf0a3a9663dcadbefe869d82b4734d9875e90bf930d1f373f108727bd",
+      "git_blob_sha1": "adc00863bc2dffda656f1df7f5c30a9a1d5c2d6e",
+      "source_url": "https://raw.githubusercontent.com/interplains/Zero-Breach-Toolkit/2525377788feb8335052ba08981f37239091307a/iocs/LICENSE.md"
+    },
+    {
+      "path": "third_party/candiru/README.md",
+      "upstream_path": "third_party/candiru/README.md",
+      "bytes": 1480,
+      "sha256": "ab7891667c2e2aa8166dd5687d5abb5550cc91a0fc85398b2494b34d2c15ef0c",
+      "git_blob_sha1": "0fc8fa49a75b8e93cc080a3775ed573f250bf1f1",
+      "source_url": "https://raw.githubusercontent.com/interplains/Zero-Breach-Toolkit/2525377788feb8335052ba08981f37239091307a/third_party/candiru/README.md"
+    },
+    {
+      "path": "third_party/candiru/LICENSE-DRL-1.1.txt",
+      "upstream_path": "third_party/candiru/LICENSE-DRL-1.1.txt",
+      "bytes": 1939,
+      "sha256": "8a959b2413d0c83ca1b3ce9153076c649abf2e4bbfebbb493fb24c2074a1eb8a",
+      "git_blob_sha1": "a2486e663132108cffe118790d6195a662a39ab2",
+      "source_url": "https://raw.githubusercontent.com/interplains/Zero-Breach-Toolkit/2525377788feb8335052ba08981f37239091307a/third_party/candiru/LICENSE-DRL-1.1.txt"
+    },
+    {
+      "path": "third_party/candiru/LICENSE-CC-BY-SA-4.0.txt",
+      "upstream_path": "third_party/candiru/LICENSE-CC-BY-SA-4.0.txt",
+      "bytes": 569,
+      "sha256": "b013f21a44956c6d717f211990b450aeaa4d7266da4614ab8c386b479565296e",
+      "git_blob_sha1": "624cc2be67d0320c420a47c3ecd67b9ab0a0eedb",
+      "source_url": "https://raw.githubusercontent.com/interplains/Zero-Breach-Toolkit/2525377788feb8335052ba08981f37239091307a/third_party/candiru/LICENSE-CC-BY-SA-4.0.txt"
+    },
+    {
+      "path": "third_party/candiru/PROVENANCE.json",
+      "upstream_path": "third_party/candiru/PROVENANCE.json",
+      "bytes": 1823,
+      "sha256": "d1c2ca7de2def9915071835ec3755ab4c856b7672fae184a792051c7952f19cb",
+      "git_blob_sha1": "c93127499a730de1b9264c9175635580dc137c82",
+      "source_url": "https://raw.githubusercontent.com/interplains/Zero-Breach-Toolkit/2525377788feb8335052ba08981f37239091307a/third_party/candiru/PROVENANCE.json"
+    },
+    {
+      "path": "third_party/candiru/apt_candiru.yar",
+      "upstream_path": "third_party/candiru/apt_candiru.yar",
+      "bytes": 1850,
+      "sha256": "1a298e8d5cd766334da384ab4b06bccec2c8020c3d8dbb68eba159cab755307d",
+      "git_blob_sha1": "1060cf1eb07a75802ea529be3e8536e9db03a8f4",
+      "source_url": "https://raw.githubusercontent.com/interplains/Zero-Breach-Toolkit/2525377788feb8335052ba08981f37239091307a/third_party/candiru/apt_candiru.yar"
+    },
+    {
+      "path": "third_party/candiru/win_devilstongue_auto.yar",
+      "upstream_path": "third_party/candiru/win_devilstongue_auto.yar",
+      "bytes": 7445,
+      "sha256": "1daaf0ceaa7d21b12869bc60492a9e089c6504be2ac26ddc508d25107e45fcb5",
+      "git_blob_sha1": "d7528e5ef7fe336ff5434d688efbb1340323efef",
+      "source_url": "https://raw.githubusercontent.com/interplains/Zero-Breach-Toolkit/2525377788feb8335052ba08981f37239091307a/third_party/candiru/win_devilstongue_auto.yar"
+    },
+    {
+      "path": "verification/SHA256SUMS.txt",
+      "upstream_path": "SHA256SUMS.txt",
+      "bytes": 187,
+      "sha256": "bb6b1ab9a316c24b92d4ede7ee7eefdddfaa422d0c583392db991d2110e92d51",
+      "source_url": "https://github.com/interplains/Zero-Breach-Toolkit/releases/download/v3.0.2/SHA256SUMS.txt",
+      "release_asset_id": 748681552
+    },
+    {
+      "path": "verification/SHA256SUMS.txt.asc",
+      "upstream_path": "SHA256SUMS.txt.asc",
+      "bytes": 228,
+      "sha256": "cdf5cc97ffa25cc06cf269109db5cad52563938638cff3026cc8e98447697081",
+      "source_url": "https://github.com/interplains/Zero-Breach-Toolkit/releases/download/v3.0.2/SHA256SUMS.txt.asc",
+      "release_asset_id": 748681551
+    },
+    {
+      "path": "verification/zero-breach-toolkit.py.asc",
+      "upstream_path": "zero-breach-toolkit.py.asc",
+      "bytes": 228,
+      "sha256": "96d953ff341256c0b7c0fc4c2d624b7cbe12bf88645c44ffedc45ed9bc48acb1",
+      "source_url": "https://github.com/interplains/Zero-Breach-Toolkit/releases/download/v3.0.2/zero-breach-toolkit.py.asc",
+      "release_asset_id": 748681536
+    },
+    {
+      "path": "verification/archivegenocide-signing-key.asc",
+      "upstream_path": "archivegenocide-signing-key.asc",
+      "bytes": 697,
+      "sha256": "7584039248ec20d658a75d438ec4c0c50f3d7cf2dba5d445e97c04af0dea79f5",
+      "source_url": "https://github.com/interplains/Zero-Breach-Toolkit/releases/download/v3.0.2/archivegenocide-signing-key.asc",
+      "release_asset_id": 748681549
+    }
+  ],
+  "license": "Apache-2.0",
+  "license_path": "LICENSE",
+  "notice_path": "NOTICE",
+  "privacy_path": "PRIVACY.md",
+  "credits": [
+    {
+      "name": "archivegenocide.com / interplains",
+      "role": "Toolkit authors and maintainers",
+      "url": "https://github.com/interplains/Zero-Breach-Toolkit",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "name": "Zero Breach indicator data",
+      "role": "Curated published indicator collection",
+      "url": "https://github.com/interplains/Zero-Breach-Toolkit/blob/2525377788feb8335052ba08981f37239091307a/iocs/LICENSE.md",
+      "license": "CC0-1.0",
+      "notice": "iocs/LICENSE.md"
+    },
+    {
+      "name": "Microsoft Threat Intelligence Center (MSTIC)",
+      "role": "MAL_DevilsTongue_HijackDll optional rule author",
+      "url": "https://github.com/Neo23x0/signature-base/blob/master/yara/apt_candiru.yar",
+      "license": "DRL-1.1",
+      "notice": "third_party/candiru/LICENSE-DRL-1.1.txt",
+      "match_attribution_required": true
+    },
+    {
+      "name": "Felix Bilstein",
+      "role": "win_devilstongue_auto optional rule author",
+      "url": "https://malpedia.caad.fkie.fraunhofer.de/details/win.devilstongue",
+      "license": "CC-BY-SA-4.0",
+      "notice": "third_party/candiru/LICENSE-CC-BY-SA-4.0.txt",
+      "match_attribution_required": true
+    }
+  ],
+  "research_sources": [
+    "The Citizen Lab (University of Toronto)",
+    "Confiant",
+    "Recorded Future / Insikt Group",
+    "Amnesty International Security Lab",
+    "Access Now",
+    "Microsoft",
+    "ESET",
+    "Avast / Gen",
+    "Google Threat Analysis Group",
+    "Mobile Verification Toolkit (MVT)",
+    "Echap",
+    "Kaspersky",
+    "Rapid7 / Velociraptor",
+    "SigmaHQ"
+  ],
+  "signature": {
+    "published_fingerprint": "C24E C92B 12D6 670A 2516 065F 9B4D 5754 99AF A53C",
+    "independent_key_trust_verified": false,
+    "signatures_verified": false,
+    "note": "Published checksum, key and signature bytes are retained; independent signer-key trust was not established."
+  },
+  "integration": {
+    "engine_modified": false,
+    "execution": "Separate supervised process; never imported into the Angerona interpreter",
+    "default_dependencies": "Python standard library",
+    "attribution_notice": "Source authors do not endorse Angerona; research providers do not endorse the upstream toolkit."
+  }
+}

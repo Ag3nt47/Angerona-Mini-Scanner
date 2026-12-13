@@ -1,0 +1,747 @@
+"""Angerona Mini Scanner desktop control surface."""
+from __future__ import annotations
+
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+import platform
+import shutil
+import subprocess
+from pathlib import Path
+import sys
+import threading
+
+import psutil
+from PySide6.QtCore import QLockFile, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QGridLayout,
+                               QHBoxLayout, QInputDialog, QLineEdit, QListWidget,
+                               QMainWindow, QMessageBox, QPlainTextEdit, QScrollArea,
+                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+
+from . import VERSION
+from .interface import (ACCENT, Radar, STATE_COLORS, STATE_NAMES, Track, button, card,
+                        icon, label, stylesheet)
+from .review import ReviewDialog
+from .scans import ScanBatch, describe_zero, load_review, process_data, public_report, stop_miner, store_review
+from .signal_bridge import SignalBridge, executable
+from .storage import ASSETS, data_dir, sha256_file, write_json
+from .tools import APP_REPO, ZERO_REPO, Tools, Update, check_app, pack_id, repo_name
+
+PLATFORM = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(platform.system(), platform.system())
+TERMINAL = {"clear", "review", "limited", "error", "cancelled"}
+
+
+class ScanCard(QWidget):
+    opened = Signal(str)
+
+    def __init__(self, scanner):
+        super().__init__()
+        self.scanner = scanner
+        panel = card()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(panel)
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(15, 14, 15, 13)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(5)
+        glyph = label()
+        glyph.setPixmap(icon(scanner.icon).pixmap(20, 20))
+        glyph.setFixedWidth(22)
+        grid.addWidget(glyph, 0, 0, 2, 1, Qt.AlignmentFlag.AlignTop)
+        name = label(scanner.name, "MiniTitle")
+        name.setToolTip(scanner.name)
+        grid.addWidget(name, 0, 1)
+        grid.addWidget(label(scanner.detail, "MiniMeta"), 1, 1)
+        self.state = label("", "MiniMeta")
+        self.state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        grid.addWidget(self.state, 0, 2)
+        self.track = Track()
+        grid.addWidget(self.track, 2, 0, 1, 3)
+        self.now = label("", "MiniTask")
+        grid.addWidget(self.now, 3, 0, 1, 2)
+        more = button("", "arrow")
+        more.setObjectName("MiniReveal")
+        more.setFixedSize(23, 22)
+        more.setAccessibleName(f"View {scanner.name} details")
+        more.clicked.connect(lambda: self.opened.emit(scanner.key))
+        grid.addWidget(more, 1, 2, alignment=Qt.AlignmentFlag.AlignRight)
+        self.percent = label("", "MiniNumber")
+        self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        grid.addWidget(self.percent, 3, 2)
+        grid.setColumnStretch(1, 1)
+
+    def display(self, progress):
+        self.state.setText(STATE_NAMES[progress.state])
+        self.state.setStyleSheet(f"color: {STATE_COLORS[progress.state]}; font-weight: 700;")
+        self.percent.setText("—" if progress.state == "unavailable" else f"{progress.overall}%")
+        self.track.set_value(progress.overall)
+        current = f"{progress.current}%" if progress.current is not None else "—"
+        detail = f"{progress.task} · Task {current}" if progress.state == "running" else progress.task
+        self.now.setText(detail if len(detail) < 62 else detail[:59] + "…")
+        self.now.setToolTip(detail)
+        self.now.setAccessibleName(detail)
+
+
+class MiniWindow(QMainWindow):
+    scan_event = Signal(object)
+    scan_done = Signal(object)
+    update_event = Signal(object)
+    update_done = Signal()
+    guard_event = Signal(str)
+
+    def __init__(self, root):
+        super().__init__()
+        self.root = root
+        self.tools = Tools(root)
+        self.stop = threading.Event()
+        self.update_stop = threading.Event()
+        self.workers = ThreadPoolExecutor(max_workers=3)
+        self.updating = self.scanning = self.guard_busy = self.started = False
+        self.responded_files = set()
+        self.responded_processes = set()
+        self.guarded = set()
+        self.last_guard_checks = set()
+        self.updates = {}
+        self.log_entries = deque(maxlen=80)
+        self.messages = deque(maxlen=100)
+        self.current_page = 0
+        self.batch = ScanBatch(self.tools, self.stop)
+        self.last = dict(self.batch.progress)
+        self.scan_event.connect(self._render)
+        self.scan_done.connect(self._scan_complete)
+        self.update_event.connect(self._update_result)
+        self.update_done.connect(self._updates_complete)
+        self.guard_event.connect(self._activity)
+        self.bridge = SignalBridge(self)
+        self.setWindowTitle("Angerona Mini Scanner")
+        self.setMinimumSize(900, 640)
+        self.resize(1120, 789)
+        self.setWindowIcon(QIcon(str(ASSETS / "mini-scanner.png")))
+        surface = QWidget()
+        surface.setObjectName("MiniWindow")
+        self.setCentralWidget(surface)
+        base = QHBoxLayout(surface)
+        base.setContentsMargins(0, 0, 0, 0)
+        base.setSpacing(0)
+        self.stack = QStackedWidget()
+        base.addWidget(self._sidebar())
+        base.addWidget(self.stack, 1)
+        self._build_overview()
+        self._build_tools()
+        self._build_signal()
+        self._show_page(0)
+        self._rebuild_cards()
+        self._render(self.last)
+        self.displayed_review = None
+        self._refresh_review()
+        self.saved_timer = QTimer(self, interval=1200)
+        self.saved_timer.timeout.connect(self._refresh_review)
+        self.saved_timer.start()
+        self._set_tool_list()
+        self.refresh = QTimer(self, interval=4 * 60 * 60 * 1000)
+        self.refresh.timeout.connect(self._check_updates)
+        self.refresh.start()
+        QTimer.singleShot(1500, self._check_updates)
+        self.guard_timer = QTimer(self, interval=7000)
+        self.guard_timer.timeout.connect(self._watch_miners)
+
+    def _sidebar(self):
+        side = QWidget()
+        side.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        side.setObjectName("MiniSidebar")
+        side.setFixedWidth(207)
+        layout = QVBoxLayout(side)
+        layout.setContentsMargins(17, 25, 17, 19)
+        layout.setSpacing(7)
+        identity = QHBoxLayout()
+        mark = card()
+        mark.setFixedSize(38, 38)
+        mark.setStyleSheet("QFrame#MiniCard {background:#163346;border:1px solid #31556b;border-radius:10px;}")
+        mark_layout = QVBoxLayout(mark)
+        mark_layout.setContentsMargins(7, 7, 7, 7)
+        glyph = label()
+        glyph.setPixmap(icon("shield").pixmap(22, 22))
+        mark_layout.addWidget(glyph)
+        identity.addWidget(mark)
+        names = QVBoxLayout()
+        names.setSpacing(1)
+        names.addWidget(label("Angerona", "Brand"))
+        names.addWidget(label("MINI SCANNER", "BrandSub"))
+        identity.addLayout(names, 1)
+        layout.addLayout(identity)
+        layout.addSpacing(31)
+        self.nav = []
+        for index, (name, glyph) in enumerate((("Scan Center", "radar"), ("Tools && updates", "box"), ("Signal", "message"))):
+            widget = button(name, glyph)
+            widget.setObjectName("MiniNav")
+            widget.setCheckable(True)
+            widget.clicked.connect(lambda _checked=False, page=index: self._show_page(page))
+            layout.addWidget(widget)
+            self.nav.append(widget)
+        layout.addStretch()
+        if command := self._angerona_command():
+            host = button("Open Angerona", "arrow")
+            host.setObjectName("MiniNav")
+            host.clicked.connect(lambda: self._open_angerona(command))
+            layout.addWidget(host)
+        foot = card()
+        foot_layout = QVBoxLayout(foot)
+        foot_layout.setContentsMargins(11, 10, 10, 10)
+        foot_layout.setSpacing(4)
+        foot_layout.addWidget(label("●  " + PLATFORM, "MiniCyan"))
+        foot_layout.addWidget(label(f"Mini Scanner {VERSION}", "MiniMeta"))
+        layout.addWidget(foot)
+        return side
+
+    @staticmethod
+    def _angerona_command():
+        if sys.platform == "darwin":
+            for base in (Path("/Applications"), Path.home() / "Applications"):
+                bundle = base / "Angerona.app"
+                if bundle.is_dir():
+                    return ["/usr/bin/open", str(bundle)]
+        if command := shutil.which("angerona"):
+            return [command]
+        return None
+
+    def _open_angerona(self, command):
+        try:
+            subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        except OSError:
+            self._activity("Angerona could not be opened")
+
+    def _show_page(self, index):
+        self.current_page = index
+        self.stack.setCurrentIndex(index)
+        for position, widget in enumerate(self.nav):
+            widget.setChecked(position == index)
+
+    def _page(self, title, subtitle, action=None):
+        scroll = QScrollArea()
+        scroll.setObjectName("MiniScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        page = QWidget()
+        page.setObjectName("MiniPage")
+        page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        scroll.setWidget(page)
+        self.stack.addWidget(scroll)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(27, 23, 27, 25)
+        layout.setSpacing(15)
+        header = QHBoxLayout()
+        headings = QVBoxLayout()
+        headings.setSpacing(3)
+        headings.addWidget(label(title, "MiniPageTitle"))
+        headings.addWidget(label(subtitle, "MiniMuted", wrap=True))
+        header.addLayout(headings, 1)
+        if action:
+            header.addWidget(action, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(header)
+        return layout
+
+    def _build_overview(self):
+        tools = button("Add tool / scan", "plus")
+        tools.clicked.connect(self._add_pack)
+        layout = self._page("Scan Center", "Endpoint scans for this device", tools)
+        hero = card("MiniHero")
+        hero.setMinimumHeight(238)
+        hero_layout = QHBoxLayout(hero)
+        hero_layout.setContentsMargins(23, 15, 14, 15)
+        details = QVBoxLayout()
+        details.setSpacing(7)
+        details.setContentsMargins(0, 7, 0, 3)
+        self.hero_eyebrow = label("●  LOCAL SCAN", "MiniCyan")
+        details.addWidget(self.hero_eyebrow)
+        self.hero_headline = label("Ready to scan", "HeroTitle")
+        details.addWidget(self.hero_headline)
+        self.hero_detail = label("Check for spyware, mining processes, and unsafe host settings in parallel.", "MiniMuted", wrap=True)
+        self.hero_detail.setMaximumWidth(370)
+        details.addWidget(self.hero_detail)
+        details.addSpacing(7)
+        actions = QHBoxLayout()
+        self.go = button("Run Scan", "play", primary=True)
+        self.go.clicked.connect(self._start_scan)
+        actions.addWidget(self.go)
+        self.cancel = button("Stop scan", "stop")
+        self.cancel.clicked.connect(self.stop.set)
+        self.cancel.hide()
+        actions.addWidget(self.cancel)
+        self.review_button = button("Review findings", "arrow")
+        self.review_button.hide()
+        self.review_button.clicked.connect(lambda: self._details())
+        actions.addWidget(self.review_button)
+        actions.addStretch()
+        details.addLayout(actions)
+        self.last_line = label("No scan this session", "MiniMeta")
+        details.addWidget(self.last_line)
+        details.addStretch()
+        hero_layout.addLayout(details, 3)
+        self.radar = Radar()
+        hero_layout.addWidget(self.radar, 2)
+        layout.addWidget(hero)
+        heading = QHBoxLayout()
+        heading.addWidget(label("Scanner activity", "MiniSection"))
+        heading.addStretch()
+        self.scanner_count = label("", "MiniMeta")
+        heading.addWidget(self.scanner_count)
+        layout.addLayout(heading)
+        self.cards = QGridLayout()
+        self.cards.setSpacing(9)
+        self.cards.setColumnStretch(0, 1)
+        self.cards.setColumnStretch(1, 1)
+        layout.addLayout(self.cards)
+        bottom = QHBoxLayout()
+        self.activity = label("●  Ready", "MiniMeta")
+        bottom.addWidget(self.activity, 1)
+        history = button("View activity", "arrow")
+        history.setObjectName("MiniReveal")
+        history.clicked.connect(self._history)
+        bottom.addWidget(history)
+        layout.addLayout(bottom)
+        layout.addStretch()
+
+    def _rebuild_cards(self):
+        while self.cards.count():
+            self.cards.takeAt(0).widget().deleteLater()
+        self.widgets = {}
+        for index, scanner in enumerate(self.batch.scanners):
+            widget = ScanCard(scanner)
+            widget.opened.connect(self._details)
+            self.cards.addWidget(widget, index // 2, index % 2)
+            self.widgets[scanner.key] = widget
+
+    def _render(self, values):
+        self.last = values
+        self.review_button.setVisible(any(row.result and row.result.findings for row in values.values()))
+        for key, progress in values.items():
+            self.widgets[key].display(progress)
+        supported = [progress for progress in values.values() if progress.state != "unavailable"]
+        average = sum(progress.overall for progress in supported) / max(1, len(supported))
+        complete = sum(progress.state in TERMINAL for progress in supported)
+        active = sum(progress.state == "running" for progress in supported)
+        self.radar.set_scan(average / 100, self.scanning, self.started)
+        if self.scanning:
+            self.scanner_count.setText(f"{active} running   ·   {complete}/{len(supported)} finished")
+            self.hero_detail.setText(f"{complete} of {len(supported)} available scanners have returned a result.")
+        else:
+            self.scanner_count.setText(f"{len(supported)} available on {PLATFORM}")
+
+    def _refresh_review(self):
+        if self.scanning or self.updating and self.started:
+            return
+        try:
+            stamp = (self.root / "latest-review.json").stat().st_mtime_ns
+        except OSError:
+            return
+        if stamp == self.displayed_review:
+            return
+        self.displayed_review = stamp
+        saved = load_review(self.root)
+        if saved:
+            self.batch.scanners, state, timestamp = saved
+            self.started = True
+            self._rebuild_cards()
+            self._scan_complete((state, ""))
+            self.last_line.setText("Last scan · " + datetime.fromtimestamp(timestamp).strftime("%b %d, %H:%M"))
+
+    def _start_scan(self):
+        if self.scanning:
+            return
+        self.stop.clear()
+        self.batch = ScanBatch(self.tools, self.stop)
+        self._rebuild_cards()
+        self.scanning = self.started = True
+        self.go.setEnabled(False)
+        self.cancel.setEnabled(True)
+        self.cancel.show()
+        self.hero_headline.setText("Scan in progress")
+        self._activity("Scan started")
+        self._render(self.batch.progress.copy())
+        self.workers.submit(self._scan_work, self.batch)
+
+    def _scan_work(self, batch):
+        try:
+            state = batch.run(self.scan_event.emit)
+            if not self.stop.is_set():
+                write_json(self.root / "latest-summary.json", public_report(batch.scanners, state, finished=True))
+                store_review(self.root, batch.scanners, state)
+            self.scan_done.emit((state, ""))
+        except (OSError, RuntimeError) as exc:
+            self.scan_done.emit((dict(batch.progress), str(exc)))
+
+    def _scan_complete(self, outcome):
+        state, error = outcome
+        self.scanning = False
+        self.go.setEnabled(True)
+        self.cancel.hide()
+        self._render(state)
+        try:
+            self.displayed_review = (self.root / "latest-review.json").stat().st_mtime_ns
+        except OSError:
+            pass
+        self.last_line.setText("Last scan · " + datetime.now().strftime("%b %d, %H:%M"))
+        relevant = [row for row in state.values() if row.state != "unavailable"]
+        review = sum(row.state == "review" for row in relevant)
+        limited = sum(row.state in {"limited", "error", "cancelled"} for row in relevant)
+        title = ("Scan stopped" if self.stop.is_set() else "Findings to review" if review
+                 else "Scan finished with gaps" if limited or error else "Scan complete")
+        self.hero_headline.setText(title)
+        self.hero_detail.setText((f"{review} scanner(s) flagged items   ·   {limited} with gaps or interruption"
+                                  if review or limited else "The available checks have returned a result.")
+                                 + (" · Could not save the local summary." if error else ""))
+        self._activity(title)
+
+    def _details(self, key=None):
+        records = []
+        for identifier, progress in self.last.items():
+            if (key is None or identifier == key) and progress.result:
+                records.extend((identifier, self.widgets[identifier].scanner.name, finding)
+                               for finding in progress.result.findings)
+        title = self.widgets[key].scanner.name if key else "Review findings"
+        dialog = ReviewDialog(self, title, records)
+        if key and not records:
+            dialog.status.setText(self.last[key].task)
+        dialog.exec()
+
+    def _watch_miners(self):
+        if self.guard_busy or not self.guarded:
+            return
+        self.guard_busy = True
+        self.workers.submit(self._guard_work, frozenset(self.guarded))
+
+    def _guard_work(self, fingerprints):
+        try:
+            username = psutil.Process().username()
+            processes, _ = process_data(threading.Event())
+            visible = set()
+            remaining = 256 * 1024 * 1024
+            for item in processes:
+                if self.stop.is_set() and not self.scanning:
+                    break
+                path = item["exe"]
+                identity = (item["pid"], item["create_time"], path)
+                if not path or item["username"] != username:
+                    continue
+                if identity in self.last_guard_checks:
+                    visible.add(identity)
+                    continue
+                try:
+                    size = Path(path).stat().st_size
+                    if size > 96 * 1024 * 1024:
+                        visible.add(identity)
+                        continue
+                    if size > remaining:
+                        continue
+                    remaining -= size
+                    fingerprint = sha256_file(Path(path), size)
+                    if fingerprint in fingerprints:
+                        stop_miner(item, expected_hash=fingerprint)
+                        self.guard_event.emit(f"Blocked a restarted miner · PID {item['pid']}")
+                    visible.add(identity)
+                except (OSError, ValueError, psutil.Error):
+                    continue
+            self.last_guard_checks = visible
+        finally:
+            self.guard_busy = False
+
+    def _activity(self, text):
+        self.activity.setText("●  " + text)
+        self.log_entries.append(f"{datetime.now():%H:%M:%S}    {text}")
+
+    def _history(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Activity")
+        dialog.resize(540, 350)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label("Activity", "MiniSection"))
+        log = QPlainTextEdit("\n".join(self.log_entries) or "No activity this session.")
+        log.setReadOnly(True)
+        layout.addWidget(log)
+        dialog.exec()
+
+    def _build_tools(self):
+        add = button("Add tool / scan", "plus", primary=True)
+        add.clicked.connect(self._add_pack)
+        layout = self._page("Tools & updates", "Manage local scanner packs and check their GitHub releases.", add)
+        toolbar = QHBoxLayout()
+        self.check = button("Check for updates", "update")
+        self.check.clicked.connect(self._check_updates)
+        toolbar.addWidget(self.check)
+        self.remove = button("Remove selected pack")
+        self.remove.clicked.connect(self._remove_pack)
+        self.remove.setEnabled(False)
+        toolbar.addWidget(self.remove)
+        self.release = button("Open selected release", "arrow")
+        self.release.clicked.connect(self._open_release)
+        self.release.setEnabled(False)
+        toolbar.addWidget(self.release)
+        toolbar.addStretch()
+        layout.addLayout(toolbar)
+        self.tool_list = QListWidget()
+        self.tool_list.currentRowChanged.connect(self._tool_selected)
+        layout.addWidget(self.tool_list, 1)
+        self.tool_summary = label("Automatic checks run at launch and every four hours while the app is open.", "MiniMuted", wrap=True)
+        layout.addWidget(self.tool_summary)
+
+    def _add_pack(self):
+        if self.updating:
+            self._show_page(1)
+            QMessageBox.information(self, "Tools & updates", "Wait for the active update check to finish.")
+            return
+        value, accepted = QInputDialog.getText(
+            self, "Add tool / scan", "GitHub repository with an angerona-scan-pack.json release asset")
+        if not accepted:
+            return
+        try:
+            repo = repo_name(value)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Add tool / scan", str(exc))
+            return
+        self._show_page(1)
+        self._begin_update(self._check_one, repo, True)
+
+    def _check_updates(self):
+        if not self.updating:
+            self._begin_update(self._all_updates)
+
+    def _begin_update(self, action, *args):
+        self.updating = True
+        self.update_stop.clear()
+        self.check.setEnabled(False)
+        self._tool_selected(self.tool_list.currentRow())
+
+        def work():
+            try:
+                action(*args)
+            finally:
+                self.update_done.emit()
+
+        self.workers.submit(work)
+
+    def _all_updates(self):
+        jobs = [(ZERO_REPO, False), *((item["repo"], False) for _, item in self.tools.packs())]
+        with ThreadPoolExecutor(max_workers=min(len(jobs) + 1, 6)) as pool:
+            checks = [pool.submit(self._check_one, repo, add) for repo, add in jobs]
+            checks.append(pool.submit(self._check_app))
+            for outcome in checks:
+                outcome.result()
+
+    def _check_app(self):
+        try:
+            check_app(self.update_event.emit)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.update_event.emit(Update("app", "Mini Scanner", "failed", f"GitHub check failed · {exc}"))
+
+    def _check_one(self, repo, add):
+        if self.update_stop.is_set():
+            return
+        zero = repo.casefold() == ZERO_REPO.casefold()
+        key = "zero" if zero else pack_id(repo)
+        try:
+            self.tools.check(repo, self.update_event.emit, add=add, stop=self.update_stop,
+                             probe_zero=lambda path, tag: describe_zero(path, tag, self.update_stop))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.update_event.emit(Update(key, "Zero Breach" if zero else repo, "failed", str(exc)))
+
+    def _update_result(self, item):
+        self.updates[item.key] = item
+        if item.state == "found":
+            self._activity(f"{item.name} · {item.message}")
+        if item.state == "installed":
+            self.tool_summary.setText(f"{item.name} · {item.message}")
+        elif item.state == "failed":
+            self.tool_summary.setText(f"{item.name} · {item.message[:180]}")
+        self._set_tool_list()
+
+    def _updates_complete(self):
+        self.updating = False
+        self.check.setEnabled(True)
+        self._set_tool_list()
+        if not self.started:
+            self.batch = ScanBatch(self.tools, self.stop)
+            self._rebuild_cards()
+            self._render(self.batch.progress.copy())
+
+    def _set_tool_list(self):
+        existing = self.tool_list.currentRow()
+        selected = self.tool_keys[existing] if hasattr(self, "tool_keys") and 0 <= existing < len(self.tool_keys) else ""
+        rows = {
+            "zero": ("Zero Breach", "GitHub-managed engine"),
+            "app": ("Mini Scanner", f"Companion release · {VERSION}"),
+            "miner": ("Crypto Miner Guard", "Bundled with Mini Scanner"),
+            "posture": ("System Posture", "Bundled with Mini Scanner"),
+            "startup": ("Startup Audit", "Bundled with Mini Scanner"),
+            "network": ("Network Exposure", "Bundled with Mini Scanner"),
+            "defender": ("Microsoft Defender", "Updated by Windows Security"),
+            **{key: (item["name"], item["tag"]) for key, item in self.tools.packs()},
+        }
+        self.tool_list.clear()
+        self.tool_keys = []
+        for key in dict.fromkeys((*rows, *self.updates)):
+            item = self.updates.get(key)
+            if key in {"miner", "posture", "startup", "network"} and self.updates.get("app", None):
+                item = self.updates["app"]
+            name, detail = rows.get(key, ("GitHub scanner pack", ""))
+            if item:
+                detail = item.message
+                if item.download is not None:
+                    detail += f"  ·  Download {item.download}%"
+                if item.install is not None:
+                    detail += f"  ·  Install {item.install}%"
+                if key == item.key:
+                    name = item.name
+            self.tool_keys.append(key)
+            self.tool_list.addItem(f"{name}\n{detail[:235]}")
+        if selected in self.tool_keys:
+            self.tool_list.setCurrentRow(self.tool_keys.index(selected))
+        self._tool_selected(self.tool_list.currentRow())
+
+    def _tool_selected(self, index):
+        key = self.tool_keys[index] if hasattr(self, "tool_keys") and 0 <= index < len(self.tool_keys) else ""
+        item = self.updates.get(key)
+        if key in {"miner", "posture", "startup", "network"}:
+            item = self.updates.get("app")
+        self.release.setEnabled(bool(item and item.link))
+        self.remove.setEnabled(not self.updating and key.startswith("pack-") and key in self.tools.installed())
+
+    def _open_release(self):
+        index = self.tool_list.currentRow()
+        if not 0 <= index < len(self.tool_keys):
+            return
+        key = self.tool_keys[index]
+        item = self.updates.get("app" if key in {"miner", "posture", "startup", "network"} else key)
+        if item and item.link:
+            QDesktopServices.openUrl(QUrl(item.link))
+
+    def _remove_pack(self):
+        key = self.tool_keys[self.tool_list.currentRow()]
+        try:
+            self.tools.remove(key)
+            self.updates.pop(key, None)
+            self._updates_complete()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Remove scanner pack", str(exc))
+
+    def _build_signal(self):
+        layout = self._page("Signal", "Send and receive messages through a linked signal-cli account.")
+        panel = card()
+        form = QGridLayout(panel)
+        form.setContentsMargins(16, 14, 16, 14)
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(8)
+        self.cli = QLineEdit(executable())
+        self.cli.setPlaceholderText("/path/to/signal-cli")
+        self.cli.setAccessibleName("Signal executable")
+        self.account = QLineEdit()
+        self.account.setPlaceholderText("e.g. +15551234567")
+        self.account.setAccessibleName("Linked Signal account")
+        locate = button("Browse")
+        locate.clicked.connect(self._browse_signal)
+        self.connect_button = button("Connect", "message", primary=True)
+        self.connect_button.clicked.connect(self._link_signal)
+        self.signal_status = label("Disconnected", "MiniMeta")
+        form.addWidget(label("signal-cli executable", "MiniMuted"), 0, 0)
+        form.addWidget(self.cli, 0, 1)
+        form.addWidget(locate, 0, 2)
+        form.addWidget(label("Linked account", "MiniMuted"), 1, 0)
+        form.addWidget(self.account, 1, 1)
+        form.addWidget(self.connect_button, 1, 2)
+        form.addWidget(self.signal_status, 2, 0, 1, 3)
+        layout.addWidget(panel)
+        layout.addWidget(label("Session messages", "MiniSection"))
+        self.inbox = QPlainTextEdit()
+        self.inbox.setReadOnly(True)
+        self.inbox.setPlaceholderText("Messages appear here after you connect.")
+        layout.addWidget(self.inbox, 1)
+        self.recipient = QLineEdit()
+        self.recipient.setPlaceholderText("Recipient in international format")
+        self.recipient.setAccessibleName("Signal recipient")
+        layout.addWidget(self.recipient)
+        self.compose = QPlainTextEdit()
+        self.compose.setPlaceholderText("Write a message")
+        self.compose.setMaximumHeight(105)
+        layout.addWidget(self.compose)
+        row = QHBoxLayout()
+        summary = button("Insert last scan summary")
+        summary.clicked.connect(self._compose_summary)
+        row.addWidget(summary)
+        row.addStretch()
+        self.send = button("Send message", "arrow", primary=True)
+        self.send.setEnabled(False)
+        self.send.clicked.connect(self._send_message)
+        row.addWidget(self.send)
+        layout.addLayout(row)
+        self.bridge.status.connect(self._signal_changed)
+        self.bridge.message.connect(self._display_message)
+        self.bridge.sent.connect(lambda message: self.compose.clear() if self.compose.toPlainText() == message else None)
+
+    def _browse_signal(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "Choose signal-cli executable")
+        if filename:
+            self.cli.setText(filename)
+
+    def _link_signal(self):
+        if self.bridge.running:
+            self.bridge.disconnect()
+        else:
+            try:
+                self.bridge.connect_account(self.cli.text().strip(), self.account.text().strip())
+                self.connect_button.setEnabled(False)
+            except ValueError as exc:
+                self.signal_status.setText(str(exc))
+
+    def _signal_changed(self, message, connected):
+        self.signal_status.setText(message)
+        self.connect_button.setEnabled(not message.startswith("Connecting"))
+        self.connect_button.setText("Disconnect" if connected else "Connect")
+        self.send.setEnabled(connected)
+
+    def _display_message(self, source, message):
+        self.messages.append(f"{datetime.now():%H:%M} · {source}\n{message}")
+        self.inbox.setPlainText("\n\n".join(self.messages))
+        self.inbox.verticalScrollBar().setValue(self.inbox.verticalScrollBar().maximum())
+
+    def _compose_summary(self):
+        if self.scanning or not self.started:
+            self.signal_status.setText("Complete a scan before inserting a summary.")
+            return
+        report = public_report(self.batch.scanners, self.last, finished=True)
+        names = {scanner.key: scanner.name for scanner in self.batch.scanners}
+        rows = "\n".join(f"{names[row['id']]} · {STATE_NAMES[row['state']]} · {row['findings']} to review"
+                          for row in report["scanners"])
+        self.compose.setPlainText("Angerona Mini Scanner results\n" + rows)
+
+    def _send_message(self):
+        try:
+            self.bridge.send(self.recipient.text().strip(), self.compose.toPlainText().strip())
+        except ValueError as exc:
+            self.signal_status.setText(str(exc))
+
+    def closeEvent(self, event):
+        self.stop.set()
+        self.update_stop.set()
+        self.guard_timer.stop()
+        self.bridge.disconnect()
+        self.workers.shutdown(wait=False, cancel_futures=True)
+        event.accept()
+
+
+def launch():
+    app = QApplication(sys.argv)
+    app.setApplicationName("Angerona Mini Scanner")
+    app.setOrganizationName("Angerona")
+    app.setStyle("Fusion")
+    app.setStyleSheet(stylesheet())
+    root = data_dir()
+    lock = QLockFile(str(root / "desktop.lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock():
+        QMessageBox.information(None, "Angerona Mini Scanner", "Mini Scanner is already open.")
+        return 0
+    window = MiniWindow(root)
+    window.show()
+    return app.exec()
