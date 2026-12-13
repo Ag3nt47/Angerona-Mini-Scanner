@@ -42,8 +42,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0
       - run: python -m pip install -r requirements-build.txt
+      - run: python -m unittest discover -s tests -v
       - run: python scripts/build.py --archive ${{ matrix.target }}
-      - run: python scripts/smoke_package.py
+      - run: python -m scripts.smoke_package --archive ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: Angerona-Mini-Scanner-${{ matrix.target }}

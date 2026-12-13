@@ -110,8 +110,19 @@ def main():
         return zero_child(sys.argv[2:])
     parser = argparse.ArgumentParser(prog="Angerona Mini Scanner")
     parser.add_argument("--headless-scan", metavar="PRIVATE_RESULTS_DIRECTORY")
+    parser.add_argument("--update-probe", metavar="RECEIPT", help=argparse.SUPPRESS)
+    parser.add_argument("--apply-app-update", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--self-test", metavar="RECEIPT", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.update_probe:
+        from mini_scanner import VERSION
+        from mini_scanner.storage import write_json
+        write_json(Path(args.update_probe).resolve(), {"version": VERSION})
+        return 0
+    if args.apply_app_update:
+        from mini_scanner.app_updates import apply_staged
+        from mini_scanner.storage import data_dir
+        return apply_staged(data_dir())
     if args.self_test:
         return self_test(args.self_test)
     if args.headless_scan:

@@ -21,15 +21,18 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFileDial
 
 from . import VERSION
 from .add_tool import AddToolDialog
-from .advanced import AdvancedTools, CURATED, locate_clam
+from .advanced import AdvancedTools, CURATED, TOOL_DETAILS, locate_clam
+from .app_updates import AppUpdates
 from .interface import (ACCENT, Radar, STATE_COLORS, STATE_NAMES, Track, button, card,
                         icon, label, stylesheet)
+from .patch_panel import PatchPanel
+from .project_scans import INPUT_LABELS, inputs, select_input
 from .review import ReviewDialog
 from .scans import Cancelled, ScanBatch, command, describe_zero, load_review, process_data, public_report, stop_miner, store_review
 from .signal_bridge import SignalBridge, executable
-from .storage import ASSETS, cleanup_temporary, data_dir, sha256_file, write_json
+from .storage import ASSETS, cleanup_temporary, data_dir, read_json, sha256_file, write_json
 from .themeui import bind_hover, describe, install_hover_descriptions, tooltip_text
-from .tools import APP_REPO, ZERO_REPO, Tools, Update, check_app, pack_id, repo_name
+from .tools import ZERO_REPO, Tools, Update, pack_id, repo_name
 
 PLATFORM = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(platform.system(), platform.system())
 TERMINAL = {"clear", "review", "limited", "error", "cancelled"}
@@ -113,6 +116,8 @@ class MiniWindow(QMainWindow):
         cleanup_temporary(root)
         self.tools = Tools(root)
         self.advanced = AdvancedTools(root)
+        self.app_updates = AppUpdates(root)
+        self.restart_for_update = False
         self.stop = threading.Event()
         self.update_stop = threading.Event()
         self.workers = ThreadPoolExecutor(max_workers=3)
@@ -150,6 +155,7 @@ class MiniWindow(QMainWindow):
         self._build_overview()
         self._build_tools()
         self._build_signal()
+        self.patch_panel = PatchPanel(self)
         self._show_page(0)
         self._rebuild_cards()
         self._render(self.last)
@@ -193,7 +199,7 @@ class MiniWindow(QMainWindow):
         layout.addLayout(identity)
         layout.addSpacing(31)
         self.nav = []
-        for index, (name, glyph) in enumerate((("Scan Center", "radar"), ("Tools && updates", "box"), ("Signal", "message"))):
+        for index, (name, glyph) in enumerate((("Scan Center", "radar"), ("Tools && updates", "box"), ("Signal", "message"), ("Patch Preview", "shield"))):
             widget = button(name, glyph)
             widget.setObjectName("MiniNav")
             widget.setCheckable(True)
@@ -236,6 +242,8 @@ class MiniWindow(QMainWindow):
     def _show_page(self, index):
         self.current_page = index
         self.stack.setCurrentIndex(index)
+        if index == 3 and not self.patch_panel.built:
+            self.patch_panel.start()
         for position, widget in enumerate(self.nav):
             widget.setChecked(position == index)
 
@@ -553,6 +561,18 @@ class MiniWindow(QMainWindow):
         toolbar.addWidget(cleanup)
         toolbar.addStretch()
         layout.addLayout(toolbar)
+        options = QHBoxLayout()
+        sources = button("Scan inputs", "box")
+        describe(sources, "Choose a dependency lockfile for OSV-Scanner or an exported Windows log for Hayabusa.")
+        sources.clicked.connect(self._scan_inputs)
+        options.addWidget(sources)
+        self.restart_button = button("Restart to update", "update")
+        describe(self.restart_button, "Close Mini Scanner, install the verified GitHub update and reopen.")
+        self.restart_button.clicked.connect(self._restart_update)
+        self.restart_button.setVisible(bool(self.app_updates.read_ready()))
+        options.addWidget(self.restart_button)
+        options.addStretch()
+        layout.addLayout(options)
         self.tool_list = QListWidget()
         self.tool_list.setMouseTracking(True)
         describe(self.tool_list, "Click a tool anywhere in its row to open release and installation details.")
@@ -565,6 +585,62 @@ class MiniWindow(QMainWindow):
         layout.addWidget(self.tool_list, 1)
         self.tool_summary = label("Automatic checks run at launch and every four hours while the app is open.", "MiniMuted", wrap=True)
         layout.addWidget(self.tool_summary)
+        try:
+            outcome = read_json(self.app_updates.root / "result.json", 8192)
+            if outcome.get("status") == "failed":
+                self.tool_summary.setText(outcome.get("message", "The previous update could not install."))
+            elif outcome.get("version") == VERSION:
+                self.tool_summary.setText(f"Mini Scanner updated to {VERSION}.")
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def _scan_inputs(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Scan inputs")
+        dialog.resize(680, 260)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label("Scan inputs", "MiniSection"))
+        layout.addWidget(label("OSV sends package names and versions to OSV.dev. Hayabusa processes the selected log locally.",
+                               "MiniMuted", wrap=True))
+        selected = inputs(self.root)
+        fields = {}
+        for key, title in INPUT_LABELS.items():
+            row = QHBoxLayout()
+            row.addWidget(label(title))
+            field = QLineEdit(selected.get(key, ""))
+            field.setReadOnly(True)
+            describe(field, f"Current {title.lower()}; the file is read only during a scan.")
+            fields[key] = field
+            row.addWidget(field, 1)
+            browse = button("Browse")
+            browse.clicked.connect(lambda _checked=False, kind=key: pick(kind))
+            row.addWidget(browse)
+            clear = button("Clear")
+            clear.clicked.connect(field.clear)
+            row.addWidget(clear)
+            layout.addLayout(row)
+
+        def pick(key):
+            pattern = "Windows event log (*.evtx)" if key == "hayabusa" else "Dependency lockfiles (*)"
+            path, _ = QFileDialog.getOpenFileName(dialog, INPUT_LABELS[key], fields[key].text(), pattern)
+            if path:
+                try:
+                    fields[key].setText(str(select_input(key, path)))
+                except (OSError, ValueError) as exc:
+                    QMessageBox.warning(dialog, INPUT_LABELS[key], str(exc))
+
+        save = button("Save inputs", primary=True)
+        save.clicked.connect(dialog.accept)
+        layout.addWidget(save)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            write_json(self.root / "scan-inputs.json", {key: field.text() for key, field in fields.items() if field.text()})
+
+    def _restart_update(self):
+        if self.scanning or self.updating or self.patch_panel.busy_install:
+            self.tool_summary.setText("Wait for the current operation to finish before restarting.")
+            return
+        self.restart_for_update = True
+        self.close()
 
     def _clean_storage(self):
         count, failures = cleanup_temporary(self.root)
@@ -620,16 +696,18 @@ class MiniWindow(QMainWindow):
 
     def _check_app(self):
         try:
-            check_app(self.update_event.emit)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            self.update_event.emit(Update("app", "Mini Scanner", "failed", f"GitHub check failed · {exc}"))
+            self.app_updates.check(self.update_event.emit, self.update_stop)
+        except Cancelled:
+            return
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+            self.update_event.emit(Update("app", "Mini Scanner", "failed", f"Desktop update failed · {exc}"))
 
     def _check_advanced(self, key, assets=None):
         try:
             self.advanced.check(key, self.update_event.emit, self.update_stop, assets=assets, run=command)
         except Cancelled:
             return
-        except (OSError, ValueError, KeyError, TypeError, TimeoutError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             self.update_event.emit(Update(key, CURATED[key][0], "failed", str(exc)))
 
     def _check_one(self, repo, add, preview=None):
@@ -649,7 +727,9 @@ class MiniWindow(QMainWindow):
         self.updates[item.key] = item
         if item.state == "found":
             self._activity(f"{item.name} · {item.message}")
-        if item.state == "installed":
+        if item.state == "ready" and item.key == "app":
+            self.restart_button.show()
+        if item.state in {"installed", "ready"}:
             self.tool_summary.setText(f"{item.name} · {item.message}")
         elif item.state == "failed":
             self.tool_summary.setText(f"{item.name} · {item.message[:180]}")
@@ -723,8 +803,8 @@ class MiniWindow(QMainWindow):
         layout.setContentsMargins(15, 15, 15, 15)
         layout.addWidget(label(name, "MiniSection"))
         scanner = next((item for item in self.batch.scanners if item.key == key), None)
-        if scanner is not None:
-            layout.addWidget(label(scanner.detail, "MiniMuted", wrap=True))
+        if scanner is not None or key in TOOL_DETAILS:
+            layout.addWidget(label(TOOL_DETAILS.get(key, scanner.detail if scanner else ""), "MiniMuted", wrap=True))
         text = QPlainTextEdit(status)
         text.setReadOnly(True)
         describe(text, "The tool’s installed version or current GitHub update status.")
@@ -873,10 +953,20 @@ class MiniWindow(QMainWindow):
             self.signal_status.setText(str(exc))
 
     def closeEvent(self, event):
+        if self.patch_panel.busy_install:
+            self.patch_panel.status.setText("Wait for the approved patch operation to finish before closing.")
+            self._show_page(3)
+            event.ignore()
+            return
         self.stop.set()
+        self.patch_panel.stop.set()
         self.update_stop.set()
         self.guard_timer.stop()
         self.bridge.disconnect()
+        try:
+            self.app_updates.schedule(restart=self.restart_for_update)
+        except (OSError, ValueError, KeyError) as exc:
+            write_json(self.root / "app-updates/result.json", {"status": "failed", "message": str(exc)[:250]})
         self.workers.shutdown(wait=False, cancel_futures=True)
         event.accept()
 

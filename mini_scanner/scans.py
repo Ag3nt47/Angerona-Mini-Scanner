@@ -62,6 +62,7 @@ class Finding:
     path: str | None = None
     pid: int | None = None
     file: FileIdentity | None = None
+    patch: dict | None = None
 
 
 @dataclass
@@ -134,7 +135,7 @@ def workspace_size(root, budget):
     return total
 
 
-def command(argv, stop, *, timeout=20, work=None, budget=None, on_output=None):
+def command(argv, stop, *, timeout=20, work=None, cwd=None, budget=None, on_output=None):
     verify_cancel(stop)
     deadline = time.monotonic() + timeout
     engine_log = work / "engine-output.log" if work and "--zero-engine" in argv else None
@@ -144,17 +145,25 @@ def command(argv, stop, *, timeout=20, work=None, budget=None, on_output=None):
         offset = 0
         fragment = b""
         env = None
+        if work is not None or getattr(sys, "frozen", False):
+            env = dict(os.environ)
         if work is not None:
-            env = dict(os.environ, TMPDIR=str(work), TEMP=str(work), TMP=str(work),
+            env.update(TMPDIR=str(work), TEMP=str(work), TMP=str(work),
                        PYTHONNOUSERSITE="1", PYINSTALLER_RESET_ENVIRONMENT="1")
+        if env is not None and sys.platform.startswith("linux") and getattr(sys, "frozen", False):
+            original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+            if original is None:
+                env.pop("LD_LIBRARY_PATH", None)
+            else:
+                env["LD_LIBRARY_PATH"] = original
         with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                              cwd=work, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
+                              cwd=cwd or work, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
             try:
                 while child.poll() is None:
                     if stop.wait(0.25):
                         raise Cancelled()
                     if time.monotonic() >= deadline:
-                        raise TimeoutError("The scan exceeded its time limit.")
+                        raise TimeoutError("The operation exceeded its time limit.")
                     if os.fstat(output.fileno()).st_size > 2 * 1024 * 1024:
                         raise ValueError("Scanner output exceeded its size limit.")
                     if on_output and engine_log:
@@ -602,6 +611,10 @@ class ScanBatch:
             ("yara", "YARA-X", "File signature rules", "shield"),
             ("gitleaks", "Gitleaks", "Local credential exposure", "lock"),
             ("clam", "ClamAV", "Malware signature scanning", "shield"),
+            ("osv", "OSV-Scanner", "Dependency advisories", "box"),
+            ("osquery", "osquery", "Endpoint inventory", "cpu"),
+            ("hayabusa", "Hayabusa", "Windows EVTX timeline", "radar"),
+            ("lynis", "Lynis", "Host hardening audit", "lock"),
         ):
             present = locate_clam(tools.root.parent) is not None if key == "clam" else advanced.get(key) is not None
             if present:
@@ -760,6 +773,13 @@ def scan_advanced(update, stop, tools, key):
         binary = entry["binary"]
         if sha256_file(binary, MAX_EXTRACT) != entry["binary_sha256"]:
             return Result("error", "Scanner binary no longer matches its verified installation.")
+        if key in {"osv", "osquery", "hayabusa", "lynis"}:
+            from .archives import tree_digest
+            from .project_scans import scan
+
+            if key in {"lynis", "hayabusa"} and tree_digest(binary.parent) != entry.get("tree"):
+                return Result("error", "Scanner support files no longer match their verified installation.")
+            return scan(key, entry, data_root, update, stop)
     if binary is None:
         return Result("limited", "Install ClamAV to enable signature scanning.")
     update(0, None, "Indexing Downloads and Desktop")

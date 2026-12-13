@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from urllib import request
+from urllib import error, request
 from urllib.parse import urlsplit
 
 from . import VERSION
@@ -83,6 +83,70 @@ def github_open(url):
     }), timeout=10)
 
 
+def github_document(url, limit):
+    with github_open(url) as response:
+        raw = response.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("GitHub release metadata exceeds its size limit.")
+    return raw
+
+
+def latest_release(repo):
+    repo = repo_name(repo)
+    try:
+        return json.loads(github_document(f"https://api.github.com/repos/{repo}/releases/latest", 1_048_576))
+    except error.HTTPError as exc:
+        if exc.code not in {403, 429}:
+            raise
+        exc.close()
+    return public_release(repo)
+
+
+def public_release(repo):
+    repo = repo_name(repo)
+    with github_open(f"https://github.com/{repo}/releases/latest") as response:
+        location = urlsplit(response.geturl())
+    prefix = f"/{repo}/releases/tag/"
+    tag = location.path[len(prefix):]
+    if (location.scheme != "https" or location.netloc != "github.com"
+            or not location.path.casefold().startswith(prefix.casefold())
+            or not valid_release_tag(tag)):
+        raise ValueError("GitHub did not return a public stable release.")
+    return {"tag_name": tag}
+
+
+def valid_release_tag(tag):
+    return bool(re.fullmatch(r"[A-Za-z0-9._-]{1,70}", tag or "") and tag not in {".", ".."})
+
+
+def release_assets(repo, release):
+    if "assets" in release:
+        return release["assets"]
+    repo, tag = repo_name(repo), release["tag_name"]
+    if not valid_release_tag(tag):
+        raise ValueError("GitHub returned an unsupported release tag.")
+    href = re.compile(r'<a\s+href="(/' + re.escape(repo) + r'/releases/download/' + re.escape(tag)
+                      + r'/([A-Za-z0-9_.+-]{1,200}))"', re.IGNORECASE)
+    digest = re.compile(r'<clipboard-copy\b[^>]{0,600}\bvalue="(sha256:[0-9a-f]{64})"')
+    page = github_document(f"https://github.com/{repo}/releases/expanded_assets/{tag}", 2_097_152).decode("utf-8")
+    rows = []
+    for line in page.split("</li>"):
+        link = href.search(line)
+        checksum = digest.search(line)
+        if link:
+            rows.append({"name": link[2], "browser_download_url": "https://github.com" + link[1],
+                         "digest": checksum[1] if checksum else None, "size": None})
+    return rows
+
+
+def download_size(response, published, limit):
+    header = response.headers.get("Content-Length", "")
+    size = published if published is not None else int(header) if re.fullmatch(r"[0-9]{1,12}", header) else None
+    if size is not None and not 0 < size <= limit:
+        raise ValueError("Download exceeds its size limit.")
+    return size
+
+
 @dataclass(frozen=True)
 class Update:
     key: str
@@ -151,11 +215,7 @@ class Tools:
         name = "Zero Breach" if is_zero else record["name"] if record else repo
         tag = record["tag"] if record else ZERO["version"] if is_zero else None
         emit(Update(key, name, "checking", "Checking GitHub"))
-        with github_open(f"https://api.github.com/repos/{repo}/releases/latest") as response:
-            raw = response.read(1_048_577)
-        if len(raw) > 1_048_576:
-            raise ValueError("GitHub release metadata exceeds its size limit.")
-        release = json.loads(raw)
+        release = latest_release(repo)
         new_tag = release["tag_name"]
         if version(new_tag) is None:
             raise ValueError("The latest stable release needs a numeric version tag.")
@@ -167,15 +227,16 @@ class Tools:
         link = f"https://github.com/{repo}/releases/tag/{new_tag}"
         emit(Update(key, name, "found", f"New Update Found · {new_tag}", link=link))
         asset_name, size_limit = (ZERO_ASSET, MAX_ENGINE) if is_zero else (PACK_ASSET, MAX_PACK)
-        asset = next((row for row in release.get("assets", []) if row.get("name") == asset_name), {})
+        asset = next((row for row in release_assets(repo, release) if row.get("name") == asset_name), {})
         digest = asset.get("digest") or ""
         size = asset.get("size")
         download_url = f"https://github.com/{repo}/releases/download/{new_tag}/{asset_name}"
         if (not digest.startswith("sha256:") or not SHA256.fullmatch(digest[7:])
                 or asset.get("browser_download_url", "").casefold() != download_url.casefold()
-                or type(size) is not int or not 0 < size <= size_limit):
+                or size is not None and (type(size) is not int or not 0 < size <= size_limit)):
             raise ValueError(f"The release needs a bounded, SHA-256 verified {asset_name} asset.")
-        if preview is not None and (size != preview.size or digest[7:] != preview.digest):
+        if preview is not None and (digest[7:] != preview.digest
+                                    or size is not None and preview.size is not None and size != preview.size):
             raise ValueError("The release asset changed after the check.")
         fd, temporary = tempfile.mkstemp(prefix=".download-", dir=self.root)
         path = Path(temporary)
@@ -183,16 +244,19 @@ class Tools:
             checksum = hashlib.sha256()
             count = 0
             with os.fdopen(fd, "wb") as stream, github_open(download_url) as response:
+                size = download_size(response, size, size_limit)
+                emit(Update(key, name, "downloading", f"Downloading {new_tag}", 0 if size else None, link=link))
                 while chunk := response.read(64 * 1024):
                     if stop is not None and stop.is_set():
                         raise InterruptedError("Update cancelled.")
                     count += len(chunk)
-                    if count > size:
+                    if count > (size or size_limit):
                         raise ValueError("The downloaded asset is larger than the published size.")
                     checksum.update(chunk)
                     stream.write(chunk)
-                    emit(Update(key, name, "downloading", f"Downloading {new_tag}", count * 100 // size, link=link))
-            if count != size or checksum.hexdigest() != digest[7:]:
+                    if size:
+                        emit(Update(key, name, "downloading", f"Downloading {new_tag}", count * 100 // size, link=link))
+            if (size is not None and count != size) or checksum.hexdigest() != digest[7:]:
                 raise ValueError("GitHub asset size or digest did not match.")
             emit(Update(key, name, "installing", "Validating downloaded release", 100, 30, link))
             if is_zero:
@@ -216,21 +280,3 @@ class Tools:
             raise ValueError("Select an installed GitHub scanner pack.")
         # Retain immutable artifacts for scans that already captured this version.
         (self.root / f"{key}.json").unlink()
-
-
-def check_app(emit):
-    with github_open(f"https://api.github.com/repos/{APP_REPO}/releases?per_page=30") as response:
-        raw = response.read(2_097_153)
-    if len(raw) > 2_097_152:
-        raise ValueError("Companion release metadata exceeds its size limit.")
-    prefix = "mini-scanner-"
-    tags = [release["tag_name"] for release in json.loads(raw)
-            if not release.get("draft") and not release.get("prerelease")
-            and release.get("tag_name", "").startswith(prefix)
-            and version(release["tag_name"][len(prefix):])]
-    newest = max(tags, key=lambda tag: version(tag[len(prefix):]), default=None)
-    if newest and version(newest[len(prefix):]) > version(VERSION):
-        emit(Update("app", "Mini Scanner", "found", f"New Update Found · {newest[len(prefix):]}",
-                    link=f"https://github.com/{APP_REPO}/releases/tag/{newest}"))
-    else:
-        emit(Update("app", "Mini Scanner", "current", f"Bundled scanners · {VERSION}"))

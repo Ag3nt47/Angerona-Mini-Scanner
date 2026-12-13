@@ -31,3 +31,10 @@ Optional local tools are obtained separately from [VirusTotal YARA-X](https://gi
 [YARA Forge](https://github.com/YARAHQ/yara-forge), [Gitleaks](https://github.com/gitleaks/gitleaks),
 and [Cisco Talos ClamAV](https://github.com/Cisco-Talos/clamav). Consult the release
 and rule metadata for their respective licenses and notices.
+
+
+Optional scanner downloads are supplied by [OSV-Scanner](https://github.com/google/osv-scanner),
+[osquery](https://github.com/osquery/osquery),
+[Hayabusa](https://github.com/Yamato-Security/hayabusa), and
+[Lynis](https://cisofy.com/downloads/lynis/). These are managed as separate tools
+and are governed by their respective upstream licenses.

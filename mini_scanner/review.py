@@ -66,6 +66,9 @@ class ReviewDialog(QDialog):
         tree.clicked.connect(self._file_tree)
         self.buttons["File tree"] = tree
         commands.addWidget(tree, 1, 3)
+        preview = button("Open Patch Preview", "shield")
+        preview.clicked.connect(self._open_patch_preview)
+        commands.addWidget(preview, 2, 0, 1, 2)
         commands.addWidget(close, 2, 3)
         layout.addLayout(commands)
         self.entries.currentRowChanged.connect(self._refresh)
@@ -258,7 +261,18 @@ class ReviewDialog(QDialog):
 
     def _patch(self):
         if record := self._selection():
-            self.detail.setPlainText(f"Patch guidance · {record[1]}\n\n{patch_guidance(record[0])}")
+            finding = record[2]
+            if advisory := finding.patch:
+                fixes = ", ".join(advisory["fixed"]) or "No fixed version listed"
+                self.detail.setPlainText(f"{advisory['id']} · {advisory['name']}\n\n"
+                                         f"Installed {advisory['installed']}\nPublished fix versions: {fixes}\n\n"
+                                         f"https://osv.dev/vulnerability/{advisory['id']}")
+            else:
+                self.detail.setPlainText(f"Patch guidance · {record[1]}\n\n{patch_guidance(record[0])}")
+
+    def _open_patch_preview(self):
+        self.owner._show_page(3)
+        self.accept()
 
     def _ask(self):
         if record := self._selection():

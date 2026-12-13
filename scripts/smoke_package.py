@@ -30,3 +30,25 @@ for executable in executables:
         if run.returncode or result.get("ok") is not True:
             raise SystemExit(result.get("error", f"{executable.name} failed its smoke test."))
         print(f"{executable.name}: packaged Qt startup verified. Zero Breach {result['engine']}: {result['engine_probe']}.")
+
+if len(sys.argv) == 3 and sys.argv[1] == "--archive":
+    from mini_scanner import VERSION
+    from mini_scanner.app_updates import asset_for, installation, payload_at
+    from mini_scanner.archives import unpack
+
+    kind = "mac" if sys.platform == "darwin" else "portable"
+    asset = root / asset_for(kind)
+    if not asset.name.startswith(f"Angerona-Mini-Scanner-{sys.argv[2]}."):
+        raise SystemExit(f"Updater selected an unexpected package: {asset.name}")
+    with tempfile.TemporaryDirectory() as directory:
+        staging = Path(directory)
+        unpack(asset, staging, symlinks=sys.platform != "win32")
+        target, binary = payload_at(staging, kind)
+        if installation(binary) != (kind, target):
+            raise SystemExit("Updater did not recognize the extracted package.")
+        receipt = staging / "update-probe.json"
+        subprocess.run([str(binary), "--update-probe", str(receipt)], timeout=100, check=True,
+                       env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+        if json.loads(receipt.read_bytes()) != {"version": VERSION}:
+            raise SystemExit("Updater did not recognize the packaged version.")
+        print(f"{asset.name}: updater extraction and version probe verified.")

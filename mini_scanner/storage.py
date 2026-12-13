@@ -71,9 +71,10 @@ def cleanup_temporary(root: Path) -> tuple[int, int]:
     now = time.time()
     entries, failures = 0, 0
     for directory, prefix, folders in (
-        (root / "scratch", r"(?:zero|zero-probe|yara|gitleaks|clam)-[a-zA-Z0-9_]{8}", True),
+        (root / "app-updates", r"\.stage-[a-zA-Z0-9_]{8}", True),
+        (root / "scratch", r"(?:zero|zero-probe|yara|gitleaks|clam|osv|osquery|hayabusa|lynis)-[a-zA-Z0-9_]{8}", True),
         (root / "tools", r"\.download-[a-zA-Z0-9_]{8}", False),
-        (root / "advanced", r"\.(?:yara|gitleaks)-[a-zA-Z0-9_]{8}", True),
+        (root / "advanced", r"\.(?:yara|gitleaks|osv|osquery|hayabusa|lynis)-[a-zA-Z0-9_]{8}", True),
     ):
         if not directory.is_dir() or directory.is_symlink():
             continue

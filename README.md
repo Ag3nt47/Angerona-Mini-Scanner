@@ -51,6 +51,10 @@ findings or coverage gaps.
 | Network Exposure | Local TCP listening sockets, including listeners bound outside loopback. Visibility can be limited by the OS. |
 | YARA-X (optional) | Local file matches against YARA Forge Core signatures in Downloads and Desktop. |
 | Gitleaks (optional) | Potential exposed credentials in local Downloads and Desktop files. Results contain rule IDs and locations. |
+| OSV-Scanner (optional) | Checks a selected lockfile against OSV advisories. The OSV service receives package names and versions. |
+| osquery (optional) | Read-only local OS, process, and listening-port inventory. |
+| Hayabusa (optional) | Analyzes one selected exported Windows EVTX file locally on Windows, macOS, or Linux. |
+| Lynis (optional) | Runs local macOS and Linux hardening audits under the current user's permissions. |
 | ClamAV (optional) | Local malware signature matches once the engine and current definitions are installed. |
 
 ## Review and respond
@@ -83,6 +87,22 @@ Guidance is displayed for review.
 
 All demos use synthetic findings and messages.
 
+## Patch Preview
+
+Open **Patch Preview** to check Apple Software Update, Windows Update, or signed
+Debian/Ubuntu APT security channels. The panel shows the exact offered update,
+its source, available version and size, and the restart information supplied by
+the provider. **Approve selected patch** confirms one update and rechecks its
+identity before invoking the system installer. Administrator prompts remain
+under OS control. The result is recorded in **Patch history**.
+
+**Dependency advisories** shows fixed versions reported by OSV for the selected
+lockfile. **Tools & updates → Scan inputs** selects that lockfile or the EVTX file
+used by Hayabusa. Project package changes are made through the project's
+package manager.
+
+![Synthetic Patch Preview showing the exact macOS update selected for review](docs/demos/patch-preview.png)
+
 ## Angerona and Signal
 
 From updated AngeronaSuite, open **SpywareGuard → Mini Scanner** and choose
@@ -101,8 +121,9 @@ scans or response actions.
 
 **Add tool / scan** opens a menu with curated tools and a repository field for
 custom packs. Use **Check GitHub** to preview a release, its asset sizes, and
-digests. Click anywhere on a row in **Tools & updates** to open its details. Use **Download & install** to activate validated YARA-X, Gitleaks, or a
-custom pack. The ClamAV entry opens its official distribution page. Mini Scanner
+digests. Click anywhere on a row in **Tools & updates** to open its details. Use **Download & install** to
+activate a curated scanner or custom pack. The Lynis GitHub release tag is
+matched to the SHA-256 published by CISOfy. The ClamAV entry opens its official distribution page. Mini Scanner
 can discover an existing ClamAV installation and its definitions.
 
 Custom GitHub scanner packs use a stable release asset named
@@ -123,10 +144,12 @@ the digest and schema before activation.
 A pack can match exact process names, process file SHA-256 values and local
 listening ports. It is declarative and has no command execution or response
 permissions. Mini Scanner checks GitHub at startup and every four hours while
-open. Supported Zero Breach, YARA-X, YARA Forge, Gitleaks, and installed packs update
-automatically after validation. The Tools page shows each update notification and its
-download and activation percentages. Built-in scanners follow the app’s
-release channel, and Microsoft Defender follows Windows Security.
+open. Installed curated scanners and packs update automatically after verification.
+The desktop app also checks the same GitHub release channel. For writable packaged
+installations, it verifies and stages a compatible release, then installs it when
+Mini Scanner exits. **Restart to update** applies a verified update and reopens
+the app. Source checkouts or installs in protected folders display the release
+link for manual installation. Microsoft Defender follows Windows Security.
 
 ## Storage and cleanup
 
