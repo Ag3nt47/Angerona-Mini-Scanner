@@ -229,6 +229,10 @@ def stylesheet():
     QLabel#MiniNumber {{ color: #e5f0fa; font-family: 'Menlo','Consolas',monospace; font-size: 17px; font-weight: 700; }}
     QLabel#MiniTask {{ color: #a4b7c9; font-size: 11px; }}
     QFrame#MiniCard {{ background: #111d2c; border: 1px solid #22354a; border-radius: 13px; }}
+    QAbstractButton#MiniScanCard:hover QFrame#MiniCard,
+    QAbstractButton#MiniScanCard:focus QFrame#MiniCard {{
+      background: #14263a; border-color: #51b9d5;
+    }}
     QFrame#MiniHero {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0.85, stop:0 #14283a,stop:0.57 #111f30,stop:1 #101b2b);
                         border: 1px solid #2b455c; border-radius: 17px; }}
     QFrame#MiniLine {{ background: #22354a; border: none; min-height: 1px; max-height: 1px; }}

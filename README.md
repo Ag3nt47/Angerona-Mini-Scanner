@@ -55,7 +55,7 @@ findings or coverage gaps.
 
 ## Review and respond
 
-Open **Review findings** for all results, or open an individual scanner card.
+Open **Review findings** for all results, or click anywhere on a scanner card to open its details.
 Each row identifies the reporting scanner by name and icon. The review shows the
 reason, PID, suspect path and file fingerprint when available. **File tree**
 shows the full location and directory hierarchy for the selected finding. **Kill process** and **Block miner** apply to verified same-user
@@ -101,7 +101,7 @@ scans or response actions.
 
 **Add tool / scan** opens a menu with curated tools and a repository field for
 custom packs. Use **Check GitHub** to preview a release, its asset sizes, and
-digests. Use **Download & install** to activate validated YARA-X, Gitleaks, or a
+digests. Click anywhere on a row in **Tools & updates** to open its details. Use **Download & install** to activate validated YARA-X, Gitleaks, or a
 custom pack. The ClamAV entry opens its official distribution page. Mini Scanner
 can discover an existing ClamAV installation and its definitions.
 

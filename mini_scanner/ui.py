@@ -14,7 +14,7 @@ import threading
 import psutil
 from PySide6.QtCore import QLockFile, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QGridLayout,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFileDialog, QGridLayout,
                                QHBoxLayout, QLineEdit, QListWidget,
                                QMainWindow, QMessageBox, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
@@ -35,13 +35,18 @@ PLATFORM = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(platf
 TERMINAL = {"clear", "review", "limited", "error", "cancelled"}
 
 
-class ScanCard(QWidget):
+class ScanCard(QAbstractButton):
     opened = Signal(str)
 
     def __init__(self, scanner):
         super().__init__()
         self.scanner = scanner
-        bind_hover(self, f"{scanner.name} · {scanner.detail}. Use the arrow to open the scanner report.", radius=23)
+        self.setObjectName("MiniScanCard")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName(f"Open {scanner.name} scanner details")
+        bind_hover(self, f"{scanner.name} · {scanner.detail}. Click to open the scanner report.", radius=23)
+        self.clicked.connect(lambda: self.opened.emit(scanner.key))
         panel = card()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -57,7 +62,7 @@ class ScanCard(QWidget):
         name = label(scanner.name, "MiniTitle")
         name.setToolTip(scanner.name)
         grid.addWidget(name, 0, 1)
-        grid.addWidget(label(scanner.detail, "MiniMeta"), 1, 1)
+        grid.addWidget(label(scanner.detail, "MiniMeta"), 1, 1, 1, 2)
         self.state = label("", "MiniMeta")
         self.state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         grid.addWidget(self.state, 0, 2)
@@ -66,17 +71,20 @@ class ScanCard(QWidget):
         grid.addWidget(self.track, 2, 0, 1, 3)
         self.now = label("", "MiniTask")
         grid.addWidget(self.now, 3, 0, 1, 2)
-        more = button("", "arrow")
-        more.setObjectName("MiniReveal")
-        more.setFixedSize(23, 22)
-        more.setAccessibleName(f"View {scanner.name} details")
-        describe(more, f"Open {scanner.name} findings, coverage, and available actions.")
-        more.clicked.connect(lambda: self.opened.emit(scanner.key))
-        grid.addWidget(more, 1, 2, alignment=Qt.AlignmentFlag.AlignRight)
         self.percent = label("", "MiniNumber")
         self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         grid.addWidget(self.percent, 3, 2)
         grid.setColumnStretch(1, 1)
+
+    def paintEvent(self, _event):  # noqa: N802 - The child frame paints the card.
+        pass
+
+    def keyPressEvent(self, event):  # noqa: N802 - Qt callback
+        if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+            self.click()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
     def display(self, progress):
         self.state.setText(STATE_NAMES[progress.state])
@@ -547,8 +555,13 @@ class MiniWindow(QMainWindow):
         layout.addLayout(toolbar)
         self.tool_list = QListWidget()
         self.tool_list.setMouseTracking(True)
-        describe(self.tool_list, "Select a tool to see its update source, installation status, and available actions.")
+        describe(self.tool_list, "Click a tool anywhere in its row to open release and installation details.")
+        self.tool_list.setCursor(Qt.CursorShape.PointingHandCursor)
         self.tool_list.currentRowChanged.connect(self._tool_selected)
+        self.tool_list.itemClicked.connect(self._tool_details)
+        self.tool_list.itemActivated.connect(self._tool_details)
+        self.tool_dialog = None
+        self.tool_metadata = {}
         layout.addWidget(self.tool_list, 1)
         self.tool_summary = label("Automatic checks run at launch and every four hours while the app is open.", "MiniMuted", wrap=True)
         layout.addWidget(self.tool_summary)
@@ -669,6 +682,7 @@ class MiniWindow(QMainWindow):
         }
         self.tool_list.clear()
         self.tool_keys = []
+        self.tool_metadata = {}
         for key in dict.fromkeys((*rows, *self.updates)):
             item = self.updates.get(key)
             if key in {"miner", "posture", "startup", "network"} and self.updates.get("app", None):
@@ -683,11 +697,49 @@ class MiniWindow(QMainWindow):
                 if key == item.key:
                     name = item.name
             self.tool_keys.append(key)
+            self.tool_metadata[key] = (name, detail, item.link if item else "")
             self.tool_list.addItem(f"{name}\n{detail[:235]}")
             self.tool_list.item(self.tool_list.count() - 1).setToolTip(tooltip_text(f"{name}\n{detail}"))
         if selected in self.tool_keys:
             self.tool_list.setCurrentRow(self.tool_keys.index(selected))
         self._tool_selected(self.tool_list.currentRow())
+
+    def _tool_details(self, selected):
+        index = self.tool_list.row(selected)
+        if not 0 <= index < len(self.tool_keys):
+            return
+        if self.tool_dialog is not None and self.tool_dialog.isVisible():
+            self.tool_dialog.raise_()
+            return
+        key = self.tool_keys[index]
+        name, status, release = self.tool_metadata[key]
+        self.tool_dialog = QDialog(self)
+        self.tool_dialog.setWindowTitle(name)
+        self.tool_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.tool_dialog.destroyed.connect(lambda: setattr(self, "tool_dialog", None))
+        self.tool_dialog.resize(580, 282)
+        self.tool_dialog.setModal(True)
+        layout = QVBoxLayout(self.tool_dialog)
+        layout.setContentsMargins(15, 15, 15, 15)
+        layout.addWidget(label(name, "MiniSection"))
+        scanner = next((item for item in self.batch.scanners if item.key == key), None)
+        if scanner is not None:
+            layout.addWidget(label(scanner.detail, "MiniMuted", wrap=True))
+        text = QPlainTextEdit(status)
+        text.setReadOnly(True)
+        describe(text, "The tool’s installed version or current GitHub update status.")
+        layout.addWidget(text, 1)
+        actions = QHBoxLayout()
+        if release:
+            open_release = button("View release")
+            open_release.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(release)))
+            actions.addWidget(open_release)
+        actions.addStretch()
+        close = button("Close")
+        close.clicked.connect(self.tool_dialog.accept)
+        actions.addWidget(close)
+        layout.addLayout(actions)
+        self.tool_dialog.open()
 
     def _tool_selected(self, index):
         key = self.tool_keys[index] if hasattr(self, "tool_keys") and 0 <= index < len(self.tool_keys) else ""
