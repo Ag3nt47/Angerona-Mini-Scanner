@@ -98,7 +98,7 @@ def card(name="MiniCard"):
 class Radar(QWidget):
     def __init__(self):
         super().__init__()
-        self.setMinimumSize(230, 210)
+        self.setMinimumSize(150, 180)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         self.ring = ProgressRing(parent=self, diameter=80, scope="scan session")
         self.ring.hide()
@@ -211,6 +211,9 @@ def stylesheet():
     QListWidget::item {{ padding: 9px; }}
     QLineEdit {{ min-height: 23px; padding: 6px 8px; }}
     QPlainTextEdit {{ padding: 6px; }}
+    QPlainTextEdit#ScanTrace {{ background: #0a1522; border: 1px solid #213b51;
+      border-radius: 8px; color: #8fd3e5; font-family: 'Menlo','Consolas',monospace;
+      font-size: 10px; selection-background-color: #264f65; padding: 6px; }}
     QDialog, QMessageBox {{ background: #101c2a; }}
     QStatusBar {{ background: #0b131f; }}
     """

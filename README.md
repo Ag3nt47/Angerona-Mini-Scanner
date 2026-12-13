@@ -25,7 +25,9 @@ packages are unsigned. Use the packages published in this repository’s Release
 Choose **Run Scan** to start the available scanners in parallel. Each scanner
 shows its overall completed stages and reports current-task progress when the
 engine supplies a count. Pass, review, limited coverage and cancellation have
-separate labels. A finished scan can still have findings or coverage gaps.
+separate labels. The read-only activity feed beside the radar shows the current
+scanner and collector as they report progress. A finished scan can still have
+findings or coverage gaps.
 
 ## Scanners
 
@@ -57,6 +59,7 @@ Guidance is displayed for review.
 
 ![Synthetic finding with the reason, PID, path and response actions](docs/demos/finding-review.png)
 
+[See a scan in progress](docs/demos/scan-activity.png) ·
 [See a completed scan](docs/demos/scan-results.png) ·
 [See GitHub update progress](docs/demos/tool-updates.png) ·
 [See Signal messaging](docs/demos/signal.png)

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import ctypes
 import json
+from itertools import islice
 from ipaddress import ip_address
 import os
 from pathlib import Path
@@ -133,13 +134,15 @@ def workspace_size(root, budget):
     return total
 
 
-def command(argv, stop, *, timeout=20, work=None, budget=None):
+def command(argv, stop, *, timeout=20, work=None, budget=None, on_output=None):
     verify_cancel(stop)
     deadline = time.monotonic() + timeout
     engine_log = work / "engine-output.log" if work and "--zero-engine" in argv else None
     if engine_log:
         argv = [*argv, "--mini-output", str(engine_log)]
     with (engine_log.open("w+b") if engine_log else tempfile.TemporaryFile(dir=work)) as output:
+        offset = 0
+        fragment = b""
         env = None
         if work is not None:
             env = dict(os.environ, TMPDIR=str(work), TEMP=str(work), TMP=str(work),
@@ -154,6 +157,16 @@ def command(argv, stop, *, timeout=20, work=None, budget=None):
                         raise TimeoutError("The scan exceeded its time limit.")
                     if os.fstat(output.fileno()).st_size > 2 * 1024 * 1024:
                         raise ValueError("Scanner output exceeded its size limit.")
+                    if on_output and engine_log:
+                        with engine_log.open("rb") as live:
+                            live.seek(offset)
+                            fresh = live.read(65_536)
+                            offset = live.tell()
+                        *lines, fragment = (fragment + fresh).split(b"\n")
+                        for line in islice(lines, 500):
+                            on_output(line.decode("utf-8", errors="replace"))
+                        if len(fragment) > 4096:
+                            fragment = b""
                     if budget and workspace_size(work, budget) > budget:
                         raise ValueError("The scanner exceeded its temporary storage budget.")
             finally:
@@ -194,11 +207,29 @@ def scan_zero(update, stop, tools):
             return Result("limited", "Zero Breach requires 3 GiB of free temporary space.")
         report = work / "report.json"
         update(25, None, "Checking local spyware indicators")
+        collectors = {
+            "browser": "Inspecting browser records and caches",
+            "hash": "Matching file fingerprints",
+            "host": "Checking host indicators",
+            "exploited-software": "Reviewing software versions",
+            "wifi-settings": "Inspecting Wi-Fi settings",
+            "trust-settings": "Inspecting certificate trust settings",
+            "doors": "Checking exposed security settings",
+            "unix-host": "Inspecting Unix startup and host records",
+            "windows": "Inspecting Windows host records",
+            "patterns": "Matching local file patterns",
+        }
+
+        def on_output(line):
+            prefix = "[*] running check: "
+            if line.startswith(prefix) and (task := collectors.get(line[len(prefix):].strip())):
+                update(25, None, task)
+
         code, _ = command(app_command("--zero-engine", str(engine), "--no-menu", "--no-pause",
                                      "--no-banner", "--no-version-check", "--scan-type", "default",
                                      "--indicator-cache", str(work / "cache"), "--no-feeds",
                                      "--json", str(report)),
-                          stop, work=work, timeout=480, budget=256 * 1024 * 1024)
+                          stop, work=work, timeout=480, budget=256 * 1024 * 1024, on_output=on_output)
         update(75, 0, "Validating report")
         doc = read_json(report, MAX_REPORT)
     tool, scope, verdict = (doc[key] for key in ("tool", "scope", "verdict"))

@@ -81,18 +81,27 @@ def headless(directory):
 def self_test(path):
     from tempfile import TemporaryDirectory
 
-    from mini_scanner.scans import describe_zero
+    from mini_scanner.scans import describe_zero, elevated
     from mini_scanner.storage import write_json
     from mini_scanner.tools import Tools
     from mini_scanner.ui import launch
-    with TemporaryDirectory() as temp:
-        root = Path(temp)
-        engine, version = Tools(root).zero_engine()
-        describe_zero(engine, version, threading.Event())
-        if launch(verification_root=root) != 0:
-            return 1
-    write_json(Path(path).resolve(), {"ok": True, "engine": version})
-    return 0
+    receipt = Path(path).resolve()
+    try:
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            engine, version = Tools(root).zero_engine()
+            probe = "verified metadata"
+            if elevated():
+                probe = "verified bundled digest (elevated session)"
+            else:
+                describe_zero(engine, version, threading.Event())
+            if launch(verification_root=root) != 0:
+                raise RuntimeError("The desktop startup check did not complete.")
+        write_json(receipt, {"ok": True, "engine": version, "engine_probe": probe})
+        return 0
+    except Exception as exc:
+        write_json(receipt, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return 1
 
 
 def main():

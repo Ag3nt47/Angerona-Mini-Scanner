@@ -105,6 +105,7 @@ class MiniWindow(QMainWindow):
         self.last_guard_checks = set()
         self.updates = {}
         self.log_entries = deque(maxlen=80)
+        self.trace_seen = {}
         self.messages = deque(maxlen=100)
         self.current_page = 0
         self.batch = ScanBatch(self.tools, self.stop)
@@ -256,7 +257,7 @@ class MiniWindow(QMainWindow):
         details.setContentsMargins(0, 7, 0, 3)
         self.hero_eyebrow = label("●  LOCAL SCAN", "MiniCyan")
         details.addWidget(self.hero_eyebrow)
-        self.hero_headline = label("Ready to scan", "HeroTitle")
+        self.hero_headline = label("Ready to scan", "HeroTitle", wrap=True)
         details.addWidget(self.hero_headline)
         self.hero_detail = label("Check for spyware, mining processes, and unsafe host settings in parallel.", "MiniMuted", wrap=True)
         self.hero_detail.setMaximumWidth(370)
@@ -282,6 +283,27 @@ class MiniWindow(QMainWindow):
         hero_layout.addLayout(details, 3)
         self.radar = Radar()
         hero_layout.addWidget(self.radar, 2)
+        trace_column = QVBoxLayout()
+        trace_column.setSpacing(6)
+        trace_column.addWidget(label("SCAN ACTIVITY", "MiniSmall"))
+        self.trace = QPlainTextEdit()
+        self.trace.setObjectName("ScanTrace")
+        self.trace.setAccessibleName("Live scanner activity")
+        self.trace.setReadOnly(True)
+        self.trace.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.trace.document().setMaximumBlockCount(100)
+        self.trace.setMinimumWidth(172)
+        self.trace.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.trace.setPlainText(
+            "> Ready for local scan\n"
+            "  Spyware indicators\n"
+            "  Mining processes\n"
+            "  Host security controls\n"
+            "  Startup entries\n"
+            "  Local listeners"
+        )
+        trace_column.addWidget(self.trace, 1)
+        hero_layout.addLayout(trace_column, 3)
         layout.addWidget(hero)
         heading = QHBoxLayout()
         heading.addWidget(label("Scanner activity", "MiniSection"))
@@ -319,6 +341,8 @@ class MiniWindow(QMainWindow):
         self.review_button.setVisible(any(row.result and row.result.findings for row in values.values()))
         for key, progress in values.items():
             self.widgets[key].display(progress)
+            if self.scanning:
+                self._trace_event(key, progress)
         supported = [progress for progress in values.values() if progress.state != "unavailable"]
         average = sum(progress.overall for progress in supported) / max(1, len(supported))
         complete = sum(progress.state in TERMINAL for progress in supported)
@@ -329,6 +353,24 @@ class MiniWindow(QMainWindow):
             self.hero_detail.setText(f"{complete} of {len(supported)} available scanners have returned a result.")
         else:
             self.scanner_count.setText(f"{len(supported)} available on {PLATFORM}")
+
+    def _trace_event(self, key, progress):
+        if progress.state in {"waiting", "unavailable"}:
+            return
+        bucket = progress.current // 25 if progress.current is not None else None
+        entry = (progress.task, progress.state, bucket)
+        if self.trace_seen.get(key) == entry:
+            return
+        self.trace_seen[key] = entry
+        when = datetime.now().strftime("%H:%M:%S")
+        name = self.widgets[key].scanner.name
+        if progress.state == "running":
+            suffix = f" · {progress.current}%" if progress.current is not None else ""
+            line = f"{name} > {progress.task}{suffix}"
+        else:
+            line = f"{name} > {STATE_NAMES[progress.state]}"
+        self.trace.appendPlainText(f"{when}  {line}")
+        self.trace.verticalScrollBar().setValue(self.trace.verticalScrollBar().maximum())
 
     def _refresh_review(self):
         if self.scanning or self.updating and self.started:
@@ -355,6 +397,8 @@ class MiniWindow(QMainWindow):
         self.batch = ScanBatch(self.tools, self.stop)
         self._rebuild_cards()
         self.scanning = self.started = True
+        self.trace_seen.clear()
+        self.trace.setPlainText("> Starting local scanners")
         self.go.setEnabled(False)
         self.cancel.setEnabled(True)
         self.cancel.show()
@@ -375,6 +419,9 @@ class MiniWindow(QMainWindow):
 
     def _scan_complete(self, outcome):
         state, error = outcome
+        if self.scanning:
+            for key, progress in state.items():
+                self._trace_event(key, progress)
         self.scanning = False
         self.go.setEnabled(True)
         self.cancel.hide()

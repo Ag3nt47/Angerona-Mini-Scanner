@@ -17,8 +17,10 @@ else:
 with tempfile.TemporaryDirectory() as directory:
     receipt = Path(directory) / "receipt.json"
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-    subprocess.run([str(executable), "--self-test", str(receipt)], check=True, timeout=120, env=env)
+    run = subprocess.run([str(executable), "--self-test", str(receipt)], timeout=120, env=env)
+    if not receipt.is_file():
+        raise SystemExit(f"Companion smoke test did not return a receipt (exit {run.returncode}).")
     result = json.loads(receipt.read_bytes())
-    if result.get("ok") is not True:
-        raise SystemExit("Companion smoke test did not complete.")
-    print(f"Packaged Qt interface and Zero Breach {result['engine']} verified.")
+    if run.returncode or result.get("ok") is not True:
+        raise SystemExit(result.get("error", "Companion smoke test did not complete."))
+    print(f"Packaged Qt startup verified. Zero Breach {result['engine']}: {result['engine_probe']}.")
