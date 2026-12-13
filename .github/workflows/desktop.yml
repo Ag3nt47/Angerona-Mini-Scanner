@@ -2,6 +2,11 @@ name: Desktop packages
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing Mini Scanner release tag to build and publish
+        required: false
+        type: string
   push:
     tags:
       - 'mini-scanner-v*'
@@ -15,9 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             target: macos-x64
-          - runner: macos-15
+          - runner: macos-26
             target: macos-arm64
           - runner: windows-2022
             target: windows-x64
@@ -27,6 +32,8 @@ jobs:
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -43,7 +50,7 @@ jobs:
           path: dist/Angerona-Mini-Scanner-${{ matrix.target }}.*
           if-no-files-found: error
   release:
-    if: startsWith(github.ref, 'refs/tags/mini-scanner-v')
+    if: startsWith(github.ref, 'refs/tags/mini-scanner-v') || startsWith(inputs.release_tag, 'mini-scanner-v')
     needs: package
     runs-on: ubuntu-latest
     permissions:
@@ -57,8 +64,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            exit 0
+          fi
           gh release create "$RELEASE_TAG" --verify-tag --title "Angerona Mini Scanner ${RELEASE_TAG#mini-scanner-v}" \
             --notes "Standalone desktop packages for macOS, Windows, and Linux. See the README for platform requirements and the Angerona SpywareGuard integration." \
             packages/*
