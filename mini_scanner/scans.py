@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,7 @@ MAC = sys.platform == "darwin"
 HOME = Path.home()
 POWERSHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
 MAX_REPORT = 8 * 1024 * 1024
+ZERO_TIMEOUT = 15 * 60
 START = Path(__file__).resolve().parent.parent / "launcher.py"
 MINER_NAMES = {"xmrig", "xmrig-proxy", "minerd", "xmr-stak", "cpuminer", "cpuminer-opt",
                "ccminer", "nbminer", "lolminer", "teamredminer", "t-rex", "gminer",
@@ -124,20 +127,29 @@ def retire_child(child):
 
 def workspace_size(root, budget):
     total = 0
-    for path in root.rglob("*"):
+    pending = [root]
+    while pending:
         try:
-            if path.is_file() and not path.is_symlink():
-                total += path.stat().st_size
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                            if total > budget:
+                                return total
+                    except FileNotFoundError:
+                        continue
         except FileNotFoundError:
             continue
-        if total > budget:
-            break
     return total
 
 
-def command(argv, stop, *, timeout=20, work=None, cwd=None, budget=None, on_output=None):
+def command(argv, stop, *, timeout=20, work=None, cwd=None, budget=None, on_output=None, finish_on_timeout=False):
     verify_cancel(stop)
     deadline = time.monotonic() + timeout
+    interrupt_sent = False
     engine_log = work / "engine-output.log" if work and "--zero-engine" in argv else None
     if engine_log:
         argv = [*argv, "--mini-output", str(engine_log)]
@@ -162,8 +174,15 @@ def command(argv, stop, *, timeout=20, work=None, cwd=None, budget=None, on_outp
                 while child.poll() is None:
                     if stop.wait(0.25):
                         raise Cancelled()
+                    if child.poll() is not None:
+                        break
                     if time.monotonic() >= deadline:
-                        raise TimeoutError("The operation exceeded its time limit.")
+                        if not finish_on_timeout or interrupt_sent or WINDOWS:
+                            raise TimeoutError("The operation exceeded its time limit.")
+                        # Zero Breach handles SIGINT by finalizing its partial report.
+                        child.send_signal(signal.SIGINT)
+                        interrupt_sent = True
+                        deadline = time.monotonic() + 25
                     if os.fstat(output.fileno()).st_size > 2 * 1024 * 1024:
                         raise ValueError("Scanner output exceeded its size limit.")
                     if on_output and engine_log:
@@ -181,6 +200,10 @@ def command(argv, stop, *, timeout=20, work=None, cwd=None, budget=None, on_outp
             finally:
                 if child.poll() is None:
                     retire_child(child)
+            if budget and workspace_size(work, budget) > budget:
+                raise ValueError("The scanner exceeded its temporary storage budget.")
+            if interrupt_sent and child.returncode == -signal.SIGINT:
+                raise TimeoutError("The operation exceeded its time limit.")
             output.seek(0)
             raw = output.read(2 * 1024 * 1024 + 1)
             if len(raw) > 2 * 1024 * 1024:
@@ -233,12 +256,20 @@ def scan_zero(update, stop, tools):
             prefix = "[*] running check: "
             if line.startswith(prefix) and (task := collectors.get(line[len(prefix):].strip())):
                 update(25, None, task)
+            elif line.startswith("[browser]") and (count := re.search(r"\(([0-9,]+) records checked so far\)$", line)):
+                update(25, None, f"Inspecting browser records · {count[1]} checked")
 
-        code, _ = command(app_command("--zero-engine", str(engine), "--no-menu", "--no-pause",
-                                     "--no-banner", "--no-version-check", "--scan-type", "default",
-                                     "--indicator-cache", str(work / "cache"), "--no-feeds",
-                                     "--json", str(report)),
-                          stop, work=work, timeout=480, budget=256 * 1024 * 1024, on_output=on_output)
+        try:
+            code, _ = command(app_command("--zero-engine", str(engine), "--no-menu", "--no-pause",
+                                         "--no-banner", "--no-version-check", "--scan-type", "default",
+                                         "--indicator-cache", str(work / "cache"), "--no-feeds",
+                                         "--json", str(report)),
+                              stop, work=work, timeout=ZERO_TIMEOUT, budget=256 * 1024 * 1024,
+                              on_output=on_output, finish_on_timeout=True)
+        except TimeoutError:
+            return Result("limited", "Zero Breach reached its time limit before it could finish its report.")
+        if not report.is_file():
+            return Result("error", "Zero Breach exited without a review report.")
         update(75, 0, "Validating report")
         doc = read_json(report, MAX_REPORT)
     tool, scope, verdict = (doc[key] for key in ("tool", "scope", "verdict"))
@@ -627,6 +658,16 @@ class ScanBatch:
         self.lock = threading.Lock()
 
     def run(self, publish):
+        inventory = None
+        inventory_lock = threading.Lock()
+
+        def shared_file_scope():
+            nonlocal inventory
+            with inventory_lock:
+                if inventory is None:
+                    inventory = file_scope(self.stop)
+                return inventory
+
         def worker(scanner):
             key = scanner.key
 
@@ -640,7 +681,7 @@ class ScanBatch:
                 if key in RUNNERS:
                     result = RUNNERS[key](update, self.stop, self.tools)
                 elif key in self.advanced:
-                    result = scan_advanced(update, self.stop, self.tools, key)
+                    result = scan_advanced(update, self.stop, self.tools, key, inventory=shared_file_scope)
                 else:
                     result = scan_pack(update, self.stop, self.packs[key])
             except Cancelled:
@@ -722,10 +763,23 @@ def file_scope(stop):
     home = Path.home().resolve()
     files, skipped, total, visited = [], 0, 0, 0
     folders_visited = 0
+
+    def skip_directory(_error):
+        nonlocal skipped
+        skipped += 1
+
     for folder in (home / "Downloads", home / "Desktop"):
-        if folder.is_symlink() or not folder.is_dir():
+        try:
+            mode = folder.lstat().st_mode
+        except FileNotFoundError:
             continue
-        for directory, subdirs, names in os.walk(folder, followlinks=False):
+        except OSError as exc:
+            skip_directory(exc)
+            continue
+        if not stat.S_ISDIR(mode):
+            skipped += 1
+            continue
+        for directory, subdirs, names in os.walk(folder, onerror=skip_directory, followlinks=False):
             verify_cancel(stop)
             folders_visited += 1
             if folders_visited > 1200:
@@ -742,10 +796,11 @@ def file_scope(stop):
                     return files, skipped + 1
                 path = Path(directory) / name
                 try:
-                    if path.is_symlink() or "\n" in str(path) or "\r" in str(path) or not path.is_file():
+                    info = path.lstat()
+                    if not stat.S_ISREG(info.st_mode) or "\n" in name or "\r" in name:
                         skipped += 1
                         continue
-                    size = path.stat().st_size
+                    size = info.st_size
                     if size > min(24 * 1024 * 1024, 256 * 1024 * 1024 - total):
                         skipped += 1
                         continue
@@ -756,7 +811,7 @@ def file_scope(stop):
     return files, skipped
 
 
-def scan_advanced(update, stop, tools, key):
+def scan_advanced(update, stop, tools, key, *, inventory=None):
     from .advanced import AdvancedTools, MAX_EXTRACT, binary_limit, locate_clam
     from .response import user_file
 
@@ -771,19 +826,16 @@ def scan_advanced(update, stop, tools, key):
         if not entry:
             return Result("limited", "The installed scanner files are unavailable.")
         binary = entry["binary"]
-        if sha256_file(binary, binary_limit(key)) != entry["binary_sha256"]:
-            return Result("error", "Scanner binary no longer matches its verified installation.")
         if key in {"osv", "osquery", "hayabusa", "lynis"}:
-            from .archives import tree_digest
             from .project_scans import scan
 
-            if key in {"lynis", "hayabusa"} and tree_digest(binary.parent) != entry.get("tree"):
-                return Result("error", "Scanner support files no longer match their verified installation.")
             return scan(key, entry, data_root, update, stop)
+        if sha256_file(binary, binary_limit(key)) != entry["binary_sha256"]:
+            return Result("error", "Scanner binary no longer matches its verified installation.")
     if binary is None:
         return Result("limited", "Install ClamAV to enable signature scanning.")
     update(0, None, "Indexing Downloads and Desktop")
-    files, skipped = file_scope(stop)
+    files, skipped = inventory() if inventory else file_scope(stop)
     if not files:
         return Result("limited", "No eligible files in Downloads and Desktop.")
     by_path = {str(path): path for path in files}
@@ -833,7 +885,7 @@ def scan_advanced(update, stop, tools, key):
             for item in (read_json(report, MAX_REPORT) or [])[:200] if report.is_file() else []:
                 reported = str(item.get("File", ""))
                 path = by_name.get(reported) or by_name.get(str(Path(reported).resolve()))
-                if path and path in files:
+                if path is not None:
                     rule = str(item.get("RuleID", "potential credential"))[:100]
                     line = item.get("StartLine")
                     findings.append(Finding(f"Credential indicator · {rule}",

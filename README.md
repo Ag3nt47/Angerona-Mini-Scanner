@@ -37,7 +37,9 @@ shows its overall completed stages and reports current-task progress when the
 engine supplies a count. Pass, review, limited coverage and cancellation have
 separate labels. The read-only activity feed beside the radar shows the current
 scanner and collector as they report progress. A finished scan can still have
-findings or coverage gaps.
+findings or coverage gaps. Zero Breach shows the number of browser records
+checked during long scans and can preserve a partial report at its time limit
+on macOS and Linux.
 
 ## Scanners
 
