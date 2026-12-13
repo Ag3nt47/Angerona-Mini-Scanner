@@ -20,7 +20,7 @@ import time
 import psutil
 
 from .response import FileIdentity, user_file
-from .storage import read_json, sha256_file
+from .storage import read_json, scratch_dir, sha256_file
 from .tools import MAX_PACK, Tools, checked_pack
 
 WINDOWS = sys.platform == "win32"
@@ -183,10 +183,10 @@ def zero_version(value, expected):
     return value in {expected, expected + " (single-file build)", expected + " (program build)"}
 
 
-def describe_zero(path, expected, stop):
+def describe_zero(path, expected, stop, *, root=None):
     if elevated():
         raise ValueError("Run Mini Scanner as an ordinary user to update Zero Breach.")
-    with tempfile.TemporaryDirectory(prefix="mini-zero-probe-") as tmp:
+    with scratch_dir("zero-probe", root) as tmp:
         code, output = command(app_command("--zero-engine", str(path), "--describe", "--no-pause"),
                                stop, work=Path(tmp), timeout=35)
     description = json.loads(output)
@@ -201,7 +201,7 @@ def scan_zero(update, stop, tools):
         return Result("limited", "Zero Breach requires an ordinary-user session.")
     update(0, None, "Verifying engine")
     engine, version = tools.zero_engine()
-    with tempfile.TemporaryDirectory(prefix="mini-zero-") as temp:
+    with scratch_dir("zero", tools.root.parent) as temp:
         work = Path(temp)
         if shutil.disk_usage(work).free < 3 * 1024 ** 3:
             return Result("limited", "Zero Breach requires 3 GiB of free temporary space.")
@@ -768,7 +768,7 @@ def scan_advanced(update, stop, tools, key):
         return Result("limited", "No eligible files in Downloads and Desktop.")
     by_path = {str(path): path for path in files}
     findings = []
-    with tempfile.TemporaryDirectory(prefix=f"mini-{key}-scan-") as temp:
+    with scratch_dir(key, data_root) as temp:
         work = Path(temp)
         if key == "gitleaks":
             # Scan numbered private snapshots of the bounded inventory. Tool

@@ -36,7 +36,7 @@ def zero_child(args):
 
 def headless(directory):
     from mini_scanner.scans import ScanBatch, public_report, store_review
-    from mini_scanner.storage import data_dir, write_json
+    from mini_scanner.storage import cleanup_temporary, data_dir, write_json
     from mini_scanner.tools import Tools
 
     directory = Path(directory).resolve(strict=True)
@@ -55,6 +55,7 @@ def headless(directory):
 
     threading.Thread(target=watch, daemon=True, name="HeadlessScanCancel").start()
     root = data_dir()
+    cleanup_temporary(root)
     batch = ScanBatch(Tools(root), stop)
     last_report = 0.0
 
@@ -94,7 +95,7 @@ def self_test(path):
             if elevated():
                 probe = "verified bundled digest (elevated session)"
             else:
-                describe_zero(engine, version, threading.Event())
+                describe_zero(engine, version, threading.Event(), root=root)
             if launch(verification_root=root) != 0:
                 raise RuntimeError("The desktop startup check did not complete.")
         write_json(receipt, {"ok": True, "engine": version, "engine_probe": probe})

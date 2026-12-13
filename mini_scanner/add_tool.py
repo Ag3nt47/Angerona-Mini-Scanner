@@ -1,13 +1,14 @@
 """Inspect a proposed tool release before downloading or activating it."""
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit,
                                QPlainTextEdit, QVBoxLayout)
 
 from .advanced import CLAM_REPO, CURATED, curated_assets, release_asset
 from .interface import button, label
+from .themeui import describe, tooltip_text
 from .tools import MAX_PACK, PACK_ASSET, repo_name, version
 
 
@@ -28,7 +29,17 @@ class AddToolDialog(QDialog):
         self.kind.addItem("YARA-X + YARA Forge Core", "yara")
         self.kind.addItem("Gitleaks", "gitleaks")
         self.kind.addItem("ClamAV · official installer", "clam")
+        describe(self.kind, "Choose a curated scanner or enter a repository for a custom local indicator pack.")
+        for index, tip in enumerate((
+            "Install the declarative scan pack published by a GitHub repository.",
+            "Use YARA-X with curated YARA Forge Core file signatures.",
+            "Check local files for potential exposed credentials without retaining their values.",
+            "Find an official ClamAV package or use an existing supported installation.",
+        )):
+            self.kind.setItemData(index, tooltip_text(tip), Qt.ItemDataRole.ToolTipRole)
         self.repository = QLineEdit()
+        describe(self.repository, "GitHub owner/repository or full public repository URL.")
+
         self.repository.setPlaceholderText("owner/repository or https://github.com/owner/repository")
         form.addRow("Scanner", self.kind)
         form.addRow("GitHub repository", self.repository)
@@ -36,6 +47,7 @@ class AddToolDialog(QDialog):
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
         self.detail.setAccessibleName("GitHub release details")
+        describe(self.detail, "Release version, asset name, size, and GitHub-published integrity digest.")
         layout.addWidget(self.detail, 1)
         actions = QHBoxLayout()
         self.check = button("Check GitHub", "update")
@@ -60,6 +72,8 @@ class AddToolDialog(QDialog):
         self.install.setEnabled(False)
         self.open_release.setEnabled(False)
         self.install.setText("Open official download" if key == "clam" else "Download && install")
+        describe(self.install, "Open the publisher’s release page." if key == "clam" else
+                 "Download and verify the selected release before activation.")
         self.repository.setReadOnly(key != "pack")
         if key == "pack":
             if self.sender() is self.kind:

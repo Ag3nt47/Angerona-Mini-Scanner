@@ -7,7 +7,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from .themeui import THEMES, ProgressRing, build_qss, color_for_pct
+from .themeui import (THEMES, ProgressRing, bind_hover, build_qss, color_for_pct, interaction_qss)
 
 ACCENT = "#59dcfb"
 STATE_COLORS = {"waiting": "#92a6b9", "running": "#59dcfb", "clear": "#58dfa5",
@@ -80,13 +80,52 @@ def label(text="", role=None, wrap=False):
     return widget
 
 
+BUTTON_DETAILS = {
+    "Scan Center": "Run local scans and see each scanner’s current task, progress, and outcome.",
+    "Tools & updates": "Manage added scanner tools, review updates, and clean temporary data.",
+    "Signal": "Connect a linked signal-cli account and exchange text messages.",
+    "Add tool / scan": "Check a curated scanner or custom GitHub release, then download the verified asset.",
+    "Run Scan": "Start all available local scanners in parallel using this computer’s permissions.",
+    "Stop scan": "Request cancellation of running scanners and their owned processes.",
+    "Review findings": "Review findings across completed scanners, including the reporting tool and available evidence.",
+    "Open Angerona": "Open the installed Angerona security suite.",
+    "View activity": "Read the current session’s scanner, update, and response activity.",
+    "Check for updates": "Check GitHub for new releases of the bundled and installed scanners.",
+    "Remove selected pack": "Deactivate the selected GitHub scanner pack or curated scanner.",
+    "Open selected release": "Open the selected tool’s GitHub release notes in your browser.",
+    "Clean temporary files": "Remove stale scanner workspaces and unfinished downloads, and clear session activity.",
+    "Check GitHub": "Fetch release metadata, the published SHA-256 digest, and platform compatibility.",
+    "Download & install": "Download and verify the release you just checked before activating it.",
+    "Open official download": "Open the publisher’s ClamAV release page for platform installation.",
+    "View release": "Open the previewed GitHub release in your browser.",
+    "Kill process": "Force-stop this process after verifying its PID, creation time, executable and owner.",
+    "Block miner": "Stop this confirmed target and watch for its exact executable during this session.",
+    "Isolate file": "Move the selected, revalidated file into private quarantine.",
+    "Delete file": "Permanently remove the selected file after its identity is revalidated.",
+    "File tree": "Show the selected finding’s full location and its parent directories.",
+    "Suggest patch": "Show vendor update and remediation guidance for this type of finding.",
+    "Ask AI": "Ask a local Ollama model for triage and patch guidance using a redacted category.",
+    "Kill / remove all…": "Choose a bulk operation for verified processes or files in this review.",
+    "Copy full location": "Copy the exact suspect location to the clipboard.",
+    "Open containing folder": "Open the parent folder in your file manager.",
+    "Browse": "Select the installed signal-cli program on this computer.",
+    "Connect": "Start a local Signal session for the account entered above.",
+    "Disconnect": "Close the current Signal connection.",
+    "Insert last scan summary": "Insert a redacted scan summary into the message draft.",
+    "Send message": "Send the composed message to the entered Signal recipient.",
+    "Close": "Close this window.",
+    "Cancel": "Close this choice without applying an action.",
+}
+
+
 def button(text, glyph=None, *, primary=False):
     widget = QPushButton(text)
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     if glyph:
         widget.setIcon(icon(glyph, "#081720" if primary else ACCENT))
     widget.setObjectName("MiniPrimary" if primary else "MiniButton")
-    return widget
+    name = text.replace("&&", "&")
+    return bind_hover(widget, BUTTON_DETAILS.get(name, name), accent=ACCENT)
 
 
 def card(name="MiniCard"):
@@ -172,7 +211,7 @@ class Track(QWidget):
 
 def stylesheet():
     p = THEMES["cyber"]
-    return build_qss("cyber", ACCENT) + f"""
+    return build_qss("cyber", ACCENT) + interaction_qss(ACCENT) + f"""
     * {{ font-family: 'Inter', 'Helvetica Neue', 'Segoe UI', sans-serif; font-size: 13px; }}
     QWidget#MiniWindow, QWidget#MiniPage, QScrollArea#MiniScroll {{ background: #0b131f; }}
     QWidget#MiniSidebar {{ background: #0e1826; border-right: 1px solid #203144; }}

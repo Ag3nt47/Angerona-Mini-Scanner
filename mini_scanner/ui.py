@@ -27,7 +27,8 @@ from .interface import (ACCENT, Radar, STATE_COLORS, STATE_NAMES, Track, button,
 from .review import ReviewDialog
 from .scans import Cancelled, ScanBatch, command, describe_zero, load_review, process_data, public_report, stop_miner, store_review
 from .signal_bridge import SignalBridge, executable
-from .storage import ASSETS, data_dir, sha256_file, write_json
+from .storage import ASSETS, cleanup_temporary, data_dir, sha256_file, write_json
+from .themeui import bind_hover, describe, tooltip_text
 from .tools import APP_REPO, ZERO_REPO, Tools, Update, check_app, pack_id, repo_name
 
 PLATFORM = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(platform.system(), platform.system())
@@ -40,6 +41,7 @@ class ScanCard(QWidget):
     def __init__(self, scanner):
         super().__init__()
         self.scanner = scanner
+        bind_hover(self, f"{scanner.name} · {scanner.detail}. Use the arrow to open the scanner report.", radius=23)
         panel = card()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -67,6 +69,7 @@ class ScanCard(QWidget):
         more.setObjectName("MiniReveal")
         more.setFixedSize(23, 22)
         more.setAccessibleName(f"View {scanner.name} details")
+        describe(more, f"Open {scanner.name} findings, coverage, and available actions.")
         more.clicked.connect(lambda: self.opened.emit(scanner.key))
         grid.addWidget(more, 1, 2, alignment=Qt.AlignmentFlag.AlignRight)
         self.percent = label("", "MiniNumber")
@@ -82,7 +85,7 @@ class ScanCard(QWidget):
         current = f"{progress.current}%" if progress.current is not None else "—"
         detail = f"{progress.task} · Task {current}" if progress.state == "running" else progress.task
         self.now.setText(detail if len(detail) < 62 else detail[:59] + "…")
-        self.now.setToolTip(detail)
+        describe(self.now, detail)
         self.now.setAccessibleName(detail)
 
 
@@ -96,6 +99,7 @@ class MiniWindow(QMainWindow):
     def __init__(self, root):
         super().__init__()
         self.root = root
+        cleanup_temporary(root)
         self.tools = Tools(root)
         self.advanced = AdvancedTools(root)
         self.stop = threading.Event()
@@ -285,6 +289,7 @@ class MiniWindow(QMainWindow):
         details.addStretch()
         hero_layout.addLayout(details, 3)
         self.radar = Radar()
+        describe(self.radar, "Overall scan progress across available scanners. Motion indicates activity, and the percentage tracks progress.")
         hero_layout.addWidget(self.radar, 2)
         trace_column = QVBoxLayout()
         trace_column.setSpacing(6)
@@ -292,6 +297,7 @@ class MiniWindow(QMainWindow):
         self.trace = QPlainTextEdit()
         self.trace.setObjectName("ScanTrace")
         self.trace.setAccessibleName("Live scanner activity")
+        describe(self.trace, "Read-only activity details from scanner stages and collectors.")
         self.trace.setReadOnly(True)
         self.trace.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.trace.document().setMaximumBlockCount(100)
@@ -510,6 +516,7 @@ class MiniWindow(QMainWindow):
         layout.addWidget(label("Activity", "MiniSection"))
         log = QPlainTextEdit("\n".join(self.log_entries) or "No activity this session.")
         log.setReadOnly(True)
+        describe(log, "Recent scanner, update, and response events for this app session.")
         layout.addWidget(log)
         dialog.exec()
 
@@ -529,13 +536,28 @@ class MiniWindow(QMainWindow):
         self.release.clicked.connect(self._open_release)
         self.release.setEnabled(False)
         toolbar.addWidget(self.release)
+        cleanup = button("Clean temporary files")
+        cleanup.clicked.connect(self._clean_storage)
+        toolbar.addWidget(cleanup)
         toolbar.addStretch()
         layout.addLayout(toolbar)
         self.tool_list = QListWidget()
+        self.tool_list.setMouseTracking(True)
+        describe(self.tool_list, "Select a tool to see its update source, installation status, and available actions.")
         self.tool_list.currentRowChanged.connect(self._tool_selected)
         layout.addWidget(self.tool_list, 1)
         self.tool_summary = label("Automatic checks run at launch and every four hours while the app is open.", "MiniMuted", wrap=True)
         layout.addWidget(self.tool_summary)
+
+    def _clean_storage(self):
+        count, failures = cleanup_temporary(self.root)
+        self.log_entries.clear()
+        if not self.scanning:
+            self.trace_seen.clear()
+            self.trace.clear()
+        self.tool_summary.setText(f"Removed {count} stale temporary item(s) and cleared session activity."
+                                  + (f" {failures} item(s) could not be cleaned." if failures else ""))
+        self.activity.setText("●  Temporary cleanup complete")
 
     def _add_pack(self):
         if self.updating:
@@ -600,7 +622,7 @@ class MiniWindow(QMainWindow):
         key = "zero" if zero else pack_id(repo)
         try:
             self.tools.check(repo, self.update_event.emit, add=add, stop=self.update_stop, preview=preview,
-                             probe_zero=lambda path, tag: describe_zero(path, tag, self.update_stop))
+                             probe_zero=lambda path, tag: describe_zero(path, tag, self.update_stop, root=self.root))
         except Cancelled:
             return
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -658,6 +680,7 @@ class MiniWindow(QMainWindow):
                     name = item.name
             self.tool_keys.append(key)
             self.tool_list.addItem(f"{name}\n{detail[:235]}")
+            self.tool_list.item(self.tool_list.count() - 1).setToolTip(tooltip_text(f"{name}\n{detail}"))
         if selected in self.tool_keys:
             self.tool_list.setCurrentRow(self.tool_keys.index(selected))
         self._tool_selected(self.tool_list.currentRow())
@@ -702,9 +725,11 @@ class MiniWindow(QMainWindow):
         self.cli = QLineEdit(executable())
         self.cli.setPlaceholderText("/path/to/signal-cli")
         self.cli.setAccessibleName("Signal executable")
+        describe(self.cli, "Path to the installed signal-cli executable.")
         self.account = QLineEdit()
         self.account.setPlaceholderText("e.g. +15551234567")
         self.account.setAccessibleName("Linked Signal account")
+        describe(self.account, "Phone number linked to this signal-cli installation, including the country code.")
         locate = button("Browse")
         locate.clicked.connect(self._browse_signal)
         self.connect_button = button("Connect", "message", primary=True)
@@ -721,14 +746,17 @@ class MiniWindow(QMainWindow):
         layout.addWidget(label("Session messages", "MiniSection"))
         self.inbox = QPlainTextEdit()
         self.inbox.setReadOnly(True)
+        describe(self.inbox, "Messages received and sent during the current connected Signal session.")
         self.inbox.setPlaceholderText("Messages appear here after you connect.")
         layout.addWidget(self.inbox, 1)
         self.recipient = QLineEdit()
         self.recipient.setPlaceholderText("Recipient in international format")
         self.recipient.setAccessibleName("Signal recipient")
+        describe(self.recipient, "Recipient’s Signal phone number, including the country code.")
         layout.addWidget(self.recipient)
         self.compose = QPlainTextEdit()
         self.compose.setPlaceholderText("Write a message")
+        describe(self.compose, "Type your Signal message here, or insert a scan summary to review before sending.")
         self.compose.setMaximumHeight(105)
         layout.addWidget(self.compose)
         row = QHBoxLayout()
@@ -764,6 +792,7 @@ class MiniWindow(QMainWindow):
         self.signal_status.setText(message)
         self.connect_button.setEnabled(not message.startswith("Connecting"))
         self.connect_button.setText("Disconnect" if connected else "Connect")
+        describe(self.connect_button, "Close the current Signal connection." if connected else "Connect the linked Signal account on this device.")
         self.send.setEnabled(connected)
 
     def _display_message(self, source, message):

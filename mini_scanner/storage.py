@@ -51,3 +51,51 @@ def sha256_file(path: Path, maximum: int) -> str:
                 raise ValueError("File exceeds its scan budget.")
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def scratch_dir(kind: str, root: Path | None = None):
+    """Keep private scan work under an app-owned folder and clean it on exit."""
+    scratch = (root if root is not None else data_dir()) / "scratch"
+    scratch.mkdir(mode=0o700, exist_ok=True)
+    if scratch.is_symlink():
+        raise OSError("Mini Scanner's scratch folder could not be verified.")
+    return tempfile.TemporaryDirectory(prefix=f"{kind}-", dir=scratch, ignore_cleanup_errors=True)
+
+
+def cleanup_temporary(root: Path) -> tuple[int, int]:
+    """Remove stale app scratch from interrupted runs and redact session history separately."""
+    import re
+    import shutil
+    import time
+
+    now = time.time()
+    entries, failures = 0, 0
+    for directory, prefix, folders in (
+        (root / "scratch", r"(?:zero|zero-probe|yara|gitleaks|clam)-[a-zA-Z0-9_]{8}", True),
+        (root / "tools", r"\.download-[a-zA-Z0-9_]{8}", False),
+        (root / "advanced", r"\.(?:yara|gitleaks)-[a-zA-Z0-9_]{8}", True),
+    ):
+        if not directory.is_dir() or directory.is_symlink():
+            continue
+        try:
+            with os.scandir(directory) as items:
+                for item in items:
+                    if not re.fullmatch(prefix, item.name) or item.is_symlink():
+                        continue
+                    try:
+                        info = item.stat(follow_symlinks=False)
+                        if (now - info.st_mtime < 48 * 3600
+                                or hasattr(os, "getuid") and info.st_uid != os.getuid()):
+                            continue
+                        if folders and item.is_dir(follow_symlinks=False):
+                            shutil.rmtree(item.path)
+                        elif not folders and item.is_file(follow_symlinks=False) and info.st_nlink == 1:
+                            Path(item.path).unlink()
+                        else:
+                            continue
+                        entries += 1
+                    except OSError:
+                        failures += 1
+        except OSError:
+            failures += 1
+    return entries, failures

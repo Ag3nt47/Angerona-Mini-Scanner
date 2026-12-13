@@ -4,7 +4,8 @@
 
 A standalone desktop scanner for local spyware indicators, cryptomining
 processes, malware detections and host security posture. It uses Angerona’s
-ThemeUI and works independently or as a companion to SpywareGuard.
+ThemeUI and works independently or as a companion to SpywareGuard. Hover over
+a control, scanner, or finding to see its description.
 
 **[Download Mini Scanner](https://github.com/Ag3nt47/Angerona-Mini-Scanner/releases/latest)** ·
 **[AngeronaSuite](https://github.com/Ag3nt47/AngeronaSuite)**
@@ -126,6 +127,15 @@ automatically after validation. The Tools page shows each update notification an
 download and activation percentages. Built-in scanners follow the app’s
 release channel, and Microsoft Defender follows Windows Security.
 
+## Storage and cleanup
+
+Scanner workspaces, transient logs, and partially prepared downloads are
+removed when their operations finish. At startup, Mini Scanner also clears
+its own interrupted work and downloads that are at least 48 hours old.
+**Tools & updates → Clean temporary files** runs that cleanup and clears the
+bounded session activity log. The latest review and quarantine receipts are
+kept for inspection.
+
 ## Build from source
 
 Use Python 3.11. Run the build on the platform you plan to distribute.
@@ -138,5 +148,6 @@ python scripts/smoke_package.py
 ```
 
 The app keeps the latest detailed scan review and quarantine in its private
-user data directory. See [third-party notices](THIRD_PARTY_NOTICES.md) and the
+user data directory. See the [shared hover and tooltip theme](https://github.com/Ag3nt47/UI-Design-Bundle/tree/main/projects/angerona/reusable),
+[third-party notices](THIRD_PARTY_NOTICES.md) and the
 [bundled Zero Breach privacy documentation](mini_scanner/assets/zero_breach/PRIVACY.md).

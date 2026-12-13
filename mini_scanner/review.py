@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, 
 
 from .interface import button, icon, label
 from .response import ask_local, patch_guidance, respond_file
+from .themeui import describe, tooltip_text
 from .scans import elevated, stop_miner
 
 
@@ -24,18 +25,23 @@ class ReviewDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(label(title, "MiniSection"))
         self.entries = QListWidget()
+        self.entries.setMouseTracking(True)
         self.entries.setMaximumHeight(230)
+        describe(self.entries, "Choose a finding to see its evidence and eligible actions.")
         for key, name, finding in findings:
             target = (f"PID {finding.pid}" if finding.pid else finding.path or
                       ("Reference" if not finding.actionable else "Review"))
             glyph = owner.widgets[key].scanner.icon if key in owner.widgets else "shield"
-            self.entries.addItem(QListWidgetItem(icon(glyph), f"{finding.title}\n{name}  ·  {target[:130]}"))
+            row = QListWidgetItem(icon(glyph), f"{finding.title}\n{name}  ·  {target[:130]}")
+            row.setToolTip(tooltip_text(f"{name} · {finding.title}\n{finding.detail}"))
+            self.entries.addItem(row)
         if not findings:
             self.entries.addItem("No finding rows for this result.")
         layout.addWidget(self.entries)
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
         self.detail.setAccessibleName("Finding reason, path, and process ID")
+        describe(self.detail, "Selected evidence, patch guidance, or the result of a confirmed action.")
         layout.addWidget(self.detail, 1)
         self.status = label("", "MiniMeta", wrap=True)
         layout.addWidget(self.status)
@@ -219,10 +225,13 @@ class ReviewDialog(QDialog):
         layout.addWidget(path_text)
         parsed = PureWindowsPath(raw) if "\\" in raw and not raw.startswith("/") else PurePosixPath(raw)
         tree = QTreeWidget()
+        tree.setMouseTracking(True)
         tree.setHeaderLabel("Path hierarchy")
+        describe(tree, "Each nested row is a component of the selected full location.")
         parent = tree.invisibleRootItem()
         for index, part in enumerate(parsed.parts):
             node = QTreeWidgetItem([part])
+            node.setToolTip(0, tooltip_text(str(parsed.parents[len(parsed.parts) - index - 2]) if index + 1 < len(parsed.parts) else raw))
             node.setIcon(0, icon("layers" if index + 1 < len(parsed.parts) else "box"))
             parent.addChild(node)
             parent = node
