@@ -730,18 +730,20 @@ class MiniWindow(QMainWindow):
         event.accept()
 
 
-def launch():
+def launch(*, verification_root=None):
     app = QApplication(sys.argv)
     app.setApplicationName("Angerona Mini Scanner")
     app.setOrganizationName("Angerona")
     app.setStyle("Fusion")
     app.setStyleSheet(stylesheet())
-    root = data_dir()
+    root = verification_root if verification_root is not None else data_dir()
     lock = QLockFile(str(root / "desktop.lock"))
     lock.setStaleLockTime(0)
-    if not lock.tryLock():
+    if not lock.tryLock(0):
         QMessageBox.information(None, "Angerona Mini Scanner", "Mini Scanner is already open.")
         return 0
     window = MiniWindow(root)
     window.show()
+    if verification_root is not None:
+        QTimer.singleShot(0, app.quit)
     return app.exec()

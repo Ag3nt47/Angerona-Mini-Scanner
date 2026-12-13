@@ -34,10 +34,13 @@ def build():
     icon = "mini-scanner.icns" if MAC else "mini-scanner.ico"
     flags = [
         "--noconfirm", "--clean", "--onedir", "--windowed",
-        "--name", BINARY, "--add-data", "mini_scanner/assets:mini_scanner/assets",
+        "--name", BINARY,
         "--add-data", "LICENSE:licenses", "--add-data", "THIRD_PARTY_NOTICES.md:licenses",
         "--add-data", "mini_scanner/themeui/LICENSE:licenses/Angerona-ThemeUI",
     ]
+    for asset in sorted((ROOT / "mini_scanner/assets").rglob("*")):
+        if asset.is_file() and not {"__pycache__", ".DS_Store", ".gitattributes"}.intersection(asset.parts):
+            flags += ["--add-data", f"{asset.relative_to(ROOT)}:{asset.parent.relative_to(ROOT)}"]
     if WINDOWS or MAC:
         flags += ["--icon", str(ROOT / "mini_scanner/assets" / icon)]
     if MAC:

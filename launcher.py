@@ -81,26 +81,16 @@ def headless(directory):
 def self_test(path):
     from tempfile import TemporaryDirectory
 
-    from PySide6.QtWidgets import QApplication
-    from mini_scanner.interface import stylesheet
     from mini_scanner.scans import describe_zero
     from mini_scanner.storage import write_json
     from mini_scanner.tools import Tools
-    from mini_scanner.ui import MiniWindow
-
-    app = QApplication([])
-    app.setStyle("Fusion")
-    app.setStyleSheet(stylesheet())
+    from mini_scanner.ui import launch
     with TemporaryDirectory() as temp:
         root = Path(temp)
         engine, version = Tools(root).zero_engine()
         describe_zero(engine, version, threading.Event())
-        window = MiniWindow(root)
-        window.show()
-        app.processEvents()
-        if len(window.widgets) != 6:
+        if launch(verification_root=root) != 0:
             return 1
-        window.close()
     write_json(Path(path).resolve(), {"ok": True, "engine": version})
     return 0
 
