@@ -118,6 +118,9 @@ GUIDANCE = {
     "defender": "Open Windows Security to review Protection history and check for protection updates. Apply Windows Update security fixes for any affected component.",
     "posture": "Review the named control in the system’s security settings. Apply pending vendor security updates and enable the protection where appropriate.",
     "startup": "Review the named item in Startup Apps, Login Items, or your local service manager. Check its publisher and get a supported update from the publisher when available.",
+    "yara": "Review the exact rule name and matched file. Check the rule source for affected products and versions, and get fixes from the software vendor.",
+    "gitleaks": "Revoke and rotate the suspected credential with its issuer. Review application configuration and repository history for remaining copies after rotation.",
+    "clam": "Review the signature and file origin, refresh your malware definitions, and obtain an updated copy of affected software through its publisher.",
     "network": "Identify the application that owns the listener. Update it through its publisher and verify its bind address or firewall rule against how you use it.",
 }
 

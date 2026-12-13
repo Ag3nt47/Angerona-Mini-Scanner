@@ -11,12 +11,21 @@ ThemeUI and works independently or as a companion to SpywareGuard.
 
 ![Mini Scanner dashboard ready to scan a local device](docs/demos/scan-center.png)
 
+## Quick downloads
+
+| Platform | Direct download |
+| --- | --- |
+| Windows x64 | [Single-file EXE](https://github.com/Ag3nt47/Angerona-Mini-Scanner/releases/latest/download/Angerona-Mini-Scanner-windows-x64.exe) · [Portable ZIP](https://github.com/Ag3nt47/Angerona-Mini-Scanner/releases/latest/download/Angerona-Mini-Scanner-windows-x64.zip) |
+| macOS Apple silicon | [App ZIP](https://github.com/Ag3nt47/Angerona-Mini-Scanner/releases/latest/download/Angerona-Mini-Scanner-macos-arm64.zip) |
+| macOS Intel | [App ZIP](https://github.com/Ag3nt47/Angerona-Mini-Scanner/releases/latest/download/Angerona-Mini-Scanner-macos-x64.zip) |
+| Linux x64 | [Portable tar.gz](https://github.com/Ag3nt47/Angerona-Mini-Scanner/releases/latest/download/Angerona-Mini-Scanner-linux-x64.tar.gz) |
+
 ## Install and run
 
 | Platform | Launch |
 | --- | --- |
 | macOS 12+ | Choose the Intel or Apple silicon ZIP, extract it, and drag **Angerona Mini Scanner.app** into Applications. |
-| Windows 10 or 11 x64 | Extract the ZIP and open **AngeronaMiniScanner.exe**. Keep the extracted folder together. |
+| Windows 10 or 11 x64 | Open the single-file EXE, or extract the ZIP and open **AngeronaMiniScanner.exe** from the extracted folder. |
 | Linux x64 | Extract the tarball and run **AngeronaMiniScanner** from the extracted folder. A graphical desktop and the Qt system libraries are required. |
 
 The macOS packages use ad hoc signing and are not Apple-notarized. Windows
@@ -39,12 +48,16 @@ findings or coverage gaps.
 | System Posture | Visible firewall and platform protections, including FileVault and Gatekeeper on macOS and BitLocker on Windows. |
 | Startup Audit | Selected startup folders, macOS launch items, Windows Run entries or Linux autostart and user-service locations. |
 | Network Exposure | Local TCP listening sockets, including listeners bound outside loopback. Visibility can be limited by the OS. |
+| YARA-X (optional) | Local file matches against YARA Forge Core signatures in Downloads and Desktop. |
+| Gitleaks (optional) | Potential exposed credentials in local Downloads and Desktop files. Results contain rule IDs and locations. |
+| ClamAV (optional) | Local malware signature matches once the engine and current definitions are installed. |
 
 ## Review and respond
 
 Open **Review findings** for all results, or open an individual scanner card.
-The review shows the reason, PID, suspect path and file fingerprint when
-available. **Kill process** and **Block miner** apply to verified same-user
+Each row identifies the reporting scanner by name and icon. The review shows the
+reason, PID, suspect path and file fingerprint when available. **File tree**
+shows the full location and directory hierarchy for the selected finding. **Kill process** and **Block miner** apply to verified same-user
 miner processes. **Isolate file** moves an eligible user-owned file into the
 private quarantine with its original path and SHA-256 receipt. **Delete file**
 permanently deletes a revalidated file. **Kill / remove all…** lets you choose
@@ -61,6 +74,8 @@ Guidance is displayed for review.
 
 [See a scan in progress](docs/demos/scan-activity.png) ·
 [See a completed scan](docs/demos/scan-results.png) ·
+[See the full-path file tree](docs/demos/finding-file-tree.png) ·
+[See the Add tool menu](docs/demos/add-tool.png) ·
 [See GitHub update progress](docs/demos/tool-updates.png) ·
 [See Signal messaging](docs/demos/signal.png)
 
@@ -82,9 +97,15 @@ scans or response actions.
 
 ## GitHub tools and updates
 
-**Add tool / scan** accepts a GitHub repository with a stable release containing
-an asset named `angerona-scan-pack.json`. GitHub must publish a SHA-256 digest
-for that asset. Mini Scanner validates the digest and the schema before activation.
+**Add tool / scan** opens a menu with curated tools and a repository field for
+custom packs. Use **Check GitHub** to preview a release, its asset sizes, and
+digests. Use **Download & install** to activate validated YARA-X, Gitleaks, or a
+custom pack. The ClamAV entry opens its official distribution page. Mini Scanner
+can discover an existing ClamAV installation and its definitions.
+
+Custom GitHub scanner packs use a stable release asset named
+`angerona-scan-pack.json` with a published SHA-256 digest. Mini Scanner validates
+the digest and schema before activation.
 
 ```json
 {
@@ -100,8 +121,8 @@ for that asset. Mini Scanner validates the digest and the schema before activati
 A pack can match exact process names, process file SHA-256 values and local
 listening ports. It is declarative and has no command execution or response
 permissions. Mini Scanner checks GitHub at startup and every four hours while
-open. Supported Zero Breach releases and installed packs update automatically
-after validation. The Tools page shows each update notification and its
+open. Supported Zero Breach, YARA-X, YARA Forge, Gitleaks, and installed packs update
+automatically after validation. The Tools page shows each update notification and its
 download and activation percentages. Built-in scanners follow the app’s
 release channel, and Microsoft Defender follows Windows Security.
 

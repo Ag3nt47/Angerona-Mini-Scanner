@@ -15,15 +15,17 @@ import psutil
 from PySide6.QtCore import QLockFile, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QGridLayout,
-                               QHBoxLayout, QInputDialog, QLineEdit, QListWidget,
+                               QHBoxLayout, QLineEdit, QListWidget,
                                QMainWindow, QMessageBox, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import VERSION
+from .add_tool import AddToolDialog
+from .advanced import AdvancedTools, CURATED, locate_clam
 from .interface import (ACCENT, Radar, STATE_COLORS, STATE_NAMES, Track, button, card,
                         icon, label, stylesheet)
 from .review import ReviewDialog
-from .scans import ScanBatch, describe_zero, load_review, process_data, public_report, stop_miner, store_review
+from .scans import Cancelled, ScanBatch, command, describe_zero, load_review, process_data, public_report, stop_miner, store_review
 from .signal_bridge import SignalBridge, executable
 from .storage import ASSETS, data_dir, sha256_file, write_json
 from .tools import APP_REPO, ZERO_REPO, Tools, Update, check_app, pack_id, repo_name
@@ -95,6 +97,7 @@ class MiniWindow(QMainWindow):
         super().__init__()
         self.root = root
         self.tools = Tools(root)
+        self.advanced = AdvancedTools(root)
         self.stop = threading.Event()
         self.update_stop = threading.Event()
         self.workers = ThreadPoolExecutor(max_workers=3)
@@ -539,17 +542,15 @@ class MiniWindow(QMainWindow):
             self._show_page(1)
             QMessageBox.information(self, "Tools & updates", "Wait for the active update check to finish.")
             return
-        value, accepted = QInputDialog.getText(
-            self, "Add tool / scan", "GitHub repository with an angerona-scan-pack.json release asset")
-        if not accepted:
+        form = AddToolDialog(self)
+        if form.exec() != QDialog.DialogCode.Accepted or not form.selection:
             return
-        try:
-            repo = repo_name(value)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Add tool / scan", str(exc))
-            return
+        key, repo, _, assets = form.selection
         self._show_page(1)
-        self._begin_update(self._check_one, repo, True)
+        if key == "pack":
+            self._begin_update(self._check_one, repo, True, assets[0])
+        else:
+            self._begin_update(self._check_advanced, key, assets)
 
     def _check_updates(self):
         if not self.updating:
@@ -571,8 +572,9 @@ class MiniWindow(QMainWindow):
 
     def _all_updates(self):
         jobs = [(ZERO_REPO, False), *((item["repo"], False) for _, item in self.tools.packs())]
-        with ThreadPoolExecutor(max_workers=min(len(jobs) + 1, 6)) as pool:
+        with ThreadPoolExecutor(max_workers=min(len(jobs) + 3, 6)) as pool:
             checks = [pool.submit(self._check_one, repo, add) for repo, add in jobs]
+            checks += [pool.submit(self._check_advanced, key) for key in CURATED if self.advanced.get(key)]
             checks.append(pool.submit(self._check_app))
             for outcome in checks:
                 outcome.result()
@@ -583,14 +585,24 @@ class MiniWindow(QMainWindow):
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.update_event.emit(Update("app", "Mini Scanner", "failed", f"GitHub check failed · {exc}"))
 
-    def _check_one(self, repo, add):
+    def _check_advanced(self, key, assets=None):
+        try:
+            self.advanced.check(key, self.update_event.emit, self.update_stop, assets=assets, run=command)
+        except Cancelled:
+            return
+        except (OSError, ValueError, KeyError, TypeError, TimeoutError) as exc:
+            self.update_event.emit(Update(key, CURATED[key][0], "failed", str(exc)))
+
+    def _check_one(self, repo, add, preview=None):
         if self.update_stop.is_set():
             return
         zero = repo.casefold() == ZERO_REPO.casefold()
         key = "zero" if zero else pack_id(repo)
         try:
-            self.tools.check(repo, self.update_event.emit, add=add, stop=self.update_stop,
+            self.tools.check(repo, self.update_event.emit, add=add, stop=self.update_stop, preview=preview,
                              probe_zero=lambda path, tag: describe_zero(path, tag, self.update_stop))
+        except Cancelled:
+            return
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.update_event.emit(Update(key, "Zero Breach" if zero else repo, "failed", str(exc)))
 
@@ -624,6 +636,9 @@ class MiniWindow(QMainWindow):
             "startup": ("Startup Audit", "Bundled with Mini Scanner"),
             "network": ("Network Exposure", "Bundled with Mini Scanner"),
             "defender": ("Microsoft Defender", "Updated by Windows Security"),
+            **{key: (name, "Installed · " + ", ".join(entry["versions"]))
+               for key, (name, _) in CURATED.items() if (entry := self.advanced.get(key)) is not None},
+            **({"clam": ("ClamAV", "Installed · updated by ClamAV updater")} if locate_clam(self.root) else {}),
             **{key: (item["name"], item["tag"]) for key, item in self.tools.packs()},
         }
         self.tool_list.clear()
@@ -653,7 +668,8 @@ class MiniWindow(QMainWindow):
         if key in {"miner", "posture", "startup", "network"}:
             item = self.updates.get("app")
         self.release.setEnabled(bool(item and item.link))
-        self.remove.setEnabled(not self.updating and key.startswith("pack-") and key in self.tools.installed())
+        self.remove.setEnabled(not self.updating and (
+            key.startswith("pack-") and key in self.tools.installed() or key in CURATED and self.advanced.get(key) is not None))
 
     def _open_release(self):
         index = self.tool_list.currentRow()
@@ -667,7 +683,10 @@ class MiniWindow(QMainWindow):
     def _remove_pack(self):
         key = self.tool_keys[self.tool_list.currentRow()]
         try:
-            self.tools.remove(key)
+            if key in CURATED:
+                self.advanced.remove(key)
+            else:
+                self.tools.remove(key)
             self.updates.pop(key, None)
             self._updates_complete()
         except (OSError, ValueError) as exc:

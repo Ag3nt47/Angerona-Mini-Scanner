@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QListWidget, QMessageBox,
-                               QPlainTextEdit, QVBoxLayout)
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem,
+                               QMessageBox, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
-from .interface import button, label
+from .interface import button, icon, label
 from .response import ask_local, patch_guidance, respond_file
 from .scans import elevated, stop_miner
 
@@ -26,7 +28,8 @@ class ReviewDialog(QDialog):
         for key, name, finding in findings:
             target = (f"PID {finding.pid}" if finding.pid else finding.path or
                       ("Reference" if not finding.actionable else "Review"))
-            self.entries.addItem(f"{finding.title}\n{name}  ·  {target[:130]}")
+            glyph = owner.widgets[key].scanner.icon if key in owner.widgets else "shield"
+            self.entries.addItem(QListWidgetItem(icon(glyph), f"{finding.title}\n{name}  ·  {target[:130]}"))
         if not findings:
             self.entries.addItem("No finding rows for this result.")
         layout.addWidget(self.entries)
@@ -53,7 +56,11 @@ class ReviewDialog(QDialog):
             self.buttons[name] = control
         close = button("Close")
         close.clicked.connect(self.accept)
-        commands.addWidget(close, 1, 3)
+        tree = button("File tree", "layers")
+        tree.clicked.connect(self._file_tree)
+        self.buttons["File tree"] = tree
+        commands.addWidget(tree, 1, 3)
+        commands.addWidget(close, 2, 3)
         layout.addLayout(commands)
         self.entries.currentRowChanged.connect(self._refresh)
         self.entries.setCurrentRow(0)
@@ -94,6 +101,7 @@ class ReviewDialog(QDialog):
             self.buttons[label_name].setEnabled(self.pending is None and self._eligible(record, action))
         for name in ("Suggest patch", "Ask AI"):
             self.buttons[name].setEnabled(bool(record) and self.pending is None)
+        self.buttons["File tree"].setEnabled(bool(record and record[2].path))
         self.buttons["Kill / remove all…"].setEnabled(
             self.pending is None and any(self._eligible(row, "kill") or self._eligible(row, "delete")
                                          for row in self.findings))
@@ -192,6 +200,52 @@ class ReviewDialog(QDialog):
         text = self.detail.toPlainText()
         self._refresh()
         self.detail.setPlainText(text)
+
+    def _file_tree(self):
+        record = self._selection()
+        if not record or not record[2].path:
+            return
+        raw = record[2].path
+        locator = QDialog(self)
+        locator.setWindowTitle("Suspect location")
+        locator.resize(690, 420)
+        layout = QVBoxLayout(locator)
+        header = label("Suspect location", "MiniSection")
+        layout.addWidget(header)
+        path_text = QPlainTextEdit(raw)
+        path_text.setReadOnly(True)
+        path_text.setMaximumHeight(70)
+        path_text.setAccessibleName("Full suspect location")
+        layout.addWidget(path_text)
+        parsed = PureWindowsPath(raw) if "\\" in raw and not raw.startswith("/") else PurePosixPath(raw)
+        tree = QTreeWidget()
+        tree.setHeaderLabel("Path hierarchy")
+        parent = tree.invisibleRootItem()
+        for index, part in enumerate(parsed.parts):
+            node = QTreeWidgetItem([part])
+            node.setIcon(0, icon("layers" if index + 1 < len(parsed.parts) else "box"))
+            parent.addChild(node)
+            parent = node
+        tree.expandAll()
+        if parsed.parts:
+            tree.setCurrentItem(parent)
+            tree.scrollToItem(parent)
+        layout.addWidget(tree, 1)
+        row = QHBoxLayout()
+        copy = button("Copy full location")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(raw))
+        row.addWidget(copy)
+        folder = button("Open containing folder")
+        native = Path(raw)
+        if native.is_absolute() and not raw.startswith(("//", "\\")) and native.parent.is_dir():
+            folder.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(native.parent))))
+            row.addWidget(folder)
+        row.addStretch()
+        close = button("Close")
+        close.clicked.connect(locator.accept)
+        row.addWidget(close)
+        layout.addLayout(row)
+        locator.exec()
 
     def _patch(self):
         if record := self._selection():

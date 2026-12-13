@@ -26,3 +26,8 @@ with the distribution exception described there.
 Signal messaging uses a separately installed [signal-cli](https://github.com/AsamK/signal-cli).
 Ask AI uses a separately installed local [Ollama](https://ollama.com/) service
 and local model. Neither dependency is redistributed with Mini Scanner.
+
+Optional local tools are obtained separately from [VirusTotal YARA-X](https://github.com/VirusTotal/yara-x),
+[YARA Forge](https://github.com/YARAHQ/yara-forge), [Gitleaks](https://github.com/gitleaks/gitleaks),
+and [Cisco Talos ClamAV](https://github.com/Cisco-Talos/clamav). Consult the release
+and rule metadata for their respective licenses and notices.

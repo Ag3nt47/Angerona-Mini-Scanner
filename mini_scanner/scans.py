@@ -593,9 +593,21 @@ RUNNERS = {"zero": scan_zero, "miner": scan_miners, "defender": scan_defender,
 class ScanBatch:
     def __init__(self, tools, stop):
         self.tools, self.stop = tools, stop
+        from .advanced import AdvancedTools, locate_clam
+
         self.packs = dict(tools.packs())
-        self.scanners = (*BUILTINS, *(Scanner(key, item["name"], item["repo"], "box")
-                                     for key, item in self.packs.items()))
+        advanced = AdvancedTools(tools.root.parent)
+        self.advanced = {}
+        for key, title, detail, glyph in (
+            ("yara", "YARA-X", "File signature rules", "shield"),
+            ("gitleaks", "Gitleaks", "Local credential exposure", "lock"),
+            ("clam", "ClamAV", "Malware signature scanning", "shield"),
+        ):
+            present = locate_clam(tools.root.parent) is not None if key == "clam" else advanced.get(key) is not None
+            if present:
+                self.advanced[key] = Scanner(key, title, detail, glyph)
+        self.scanners = (*BUILTINS, *self.advanced.values(),
+                         *(Scanner(key, item["name"], item["repo"], "box") for key, item in self.packs.items()))
         self.progress = {scanner.key: Progress(scanner.key, state="waiting" if scanner.available else "unavailable",
                                              task="Ready to scan" if scanner.available else "Available on Windows")
                          for scanner in self.scanners}
@@ -612,8 +624,12 @@ class ScanBatch:
 
             try:
                 verify_cancel(self.stop)
-                result = (RUNNERS[key](update, self.stop, self.tools) if key in RUNNERS
-                          else scan_pack(update, self.stop, self.packs[key]))
+                if key in RUNNERS:
+                    result = RUNNERS[key](update, self.stop, self.tools)
+                elif key in self.advanced:
+                    result = scan_advanced(update, self.stop, self.tools, key)
+                else:
+                    result = scan_pack(update, self.stop, self.packs[key])
             except Cancelled:
                 result = Result("cancelled", "Scan cancelled.")
             except (OSError, ValueError, TimeoutError, KeyError, TypeError, AttributeError, psutil.Error, subprocess.SubprocessError) as exc:
@@ -666,7 +682,7 @@ def store_review(root, scanners, state):
 def load_review(root):
     try:
         report = read_json(root / "latest-review.json", 4 * 1024 * 1024)
-        if report["schema"] != 1 or not 0 < len(report["scanners"]) <= 32:
+        if report["schema"] != 1 or not 0 < len(report["scanners"]) <= 40:
             return None
         scanners = tuple(Scanner(**item) for item in report["scanners"])
         states = {}
@@ -686,3 +702,165 @@ def load_review(root):
         return scanners, states, report["timestamp"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def file_scope(stop):
+    """Return a bounded list of regular local files in the user's scan folders."""
+    home = Path.home().resolve()
+    files, skipped, total, visited = [], 0, 0, 0
+    folders_visited = 0
+    for folder in (home / "Downloads", home / "Desktop"):
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        for directory, subdirs, names in os.walk(folder, followlinks=False):
+            verify_cancel(stop)
+            folders_visited += 1
+            if folders_visited > 1200:
+                return files, skipped + 1
+            relative = Path(directory).relative_to(folder)
+            subdirs[:] = [dir_name for dir_name in subdirs if not dir_name.startswith(".")]
+            if len(relative.parts) >= 3:
+                skipped += len(subdirs)
+                subdirs.clear()
+            for name in names:
+                verify_cancel(stop)
+                visited += 1
+                if len(files) >= 850 or visited > 2500:
+                    return files, skipped + 1
+                path = Path(directory) / name
+                try:
+                    if path.is_symlink() or "\n" in str(path) or "\r" in str(path) or not path.is_file():
+                        skipped += 1
+                        continue
+                    size = path.stat().st_size
+                    if size > min(24 * 1024 * 1024, 256 * 1024 * 1024 - total):
+                        skipped += 1
+                        continue
+                    files.append(path)
+                    total += size
+                except OSError:
+                    skipped += 1
+    return files, skipped
+
+
+def scan_advanced(update, stop, tools, key):
+    from .advanced import AdvancedTools, MAX_EXTRACT, locate_clam
+    from .response import user_file
+
+    if elevated():
+        return Result("limited", "This optional scanner requires an ordinary-user session.")
+    data_root = tools.root.parent
+    if key == "clam":
+        binary = locate_clam(data_root)
+        entry = {"binary": binary}
+    else:
+        entry = AdvancedTools(data_root).get(key)
+        if not entry:
+            return Result("limited", "The installed scanner files are unavailable.")
+        binary = entry["binary"]
+        if sha256_file(binary, MAX_EXTRACT) != entry["binary_sha256"]:
+            return Result("error", "Scanner binary no longer matches its verified installation.")
+    if binary is None:
+        return Result("limited", "Install ClamAV to enable signature scanning.")
+    update(0, None, "Indexing Downloads and Desktop")
+    files, skipped = file_scope(stop)
+    if not files:
+        return Result("limited", "No eligible files in Downloads and Desktop.")
+    by_path = {str(path): path for path in files}
+    findings = []
+    with tempfile.TemporaryDirectory(prefix=f"mini-{key}-scan-") as temp:
+        work = Path(temp)
+        if key == "gitleaks":
+            # Scan numbered private snapshots of the bounded inventory. Tool
+            # reports keep redacted content; only rule, original path and line
+            # are accepted by Mini Scanner.
+            samples = work / "files"
+            samples.mkdir()
+            by_name = {}
+            staged = 0
+            for index, path in enumerate(files):
+                verify_cancel(stop)
+                try:
+                    if path.resolve(strict=True) != path:
+                        skipped += 1
+                        continue
+                    with path.open("rb") as source:
+                        data = source.read(24 * 1024 * 1024 + 1)
+                    if len(data) > min(24 * 1024 * 1024, 256 * 1024 * 1024 - staged):
+                        skipped += 1
+                        continue
+                    staged += len(data)
+                    sample = samples / f"{index:04}" / path.name
+                    sample.parent.mkdir()
+                    sample.write_bytes(data)
+                    by_name[str(sample.relative_to(samples))] = path
+                    by_name[str(sample)] = path
+                except (OSError, ValueError):
+                    skipped += 1
+            config = work / "rules.toml"
+            config.write_text("[extend]\nuseDefault = true\n", encoding="utf-8")
+            ignore = work / ".gitleaksignore"
+            ignore.touch()
+            report = work / "findings.json"
+            update(35, None, "Checking local files for exposed credentials")
+            status, _ = command([str(binary), "dir", "--config", str(config), "--gitleaks-ignore-path", str(ignore),
+                                 "--redact=100", "--report-format", "json", "--report-path", str(report), "--no-banner",
+                                 "--no-color", "--max-target-megabytes", "24", "--max-decode-depth", "0",
+                                 "--ignore-gitleaks-allow", "--timeout", "85", str(samples)],
+                                stop, work=work, timeout=100, budget=333 * 1024 * 1024)
+            if status not in {0, 1} or (status == 1 and not report.is_file()):
+                return Result("limited", "Gitleaks did not finish the bounded scan.")
+            for item in (read_json(report, MAX_REPORT) or [])[:200] if report.is_file() else []:
+                reported = str(item.get("File", ""))
+                path = by_name.get(reported) or by_name.get(str(Path(reported).resolve()))
+                if path and path in files:
+                    rule = str(item.get("RuleID", "potential credential"))[:100]
+                    line = item.get("StartLine")
+                    findings.append(Finding(f"Credential indicator · {rule}",
+                                            f"Gitleaks matched a credential rule at line {line}." if type(line) is int else
+                                            "Gitleaks matched a credential rule.", path=str(path)))
+        else:
+            listing = work / "targets.txt"
+            listing.write_text("\n".join(by_path) + "\n", encoding="utf-8")
+            if key == "yara":
+                if sha256_file(entry["rules"], MAX_EXTRACT) != entry.get("rules_sha256"):
+                    return Result("error", "The compiled signature rules failed integrity verification.")
+                update(35, None, "Matching files against YARA Forge signatures")
+                status, output = command([str(binary), "scan", "--compiled-rules", "--scan-list",
+                                          "--output-format", "json", "--disable-console-logs", "--threads", "2",
+                                          "--timeout", "110", str(entry["rules"]), str(listing)],
+                                         stop, work=work, timeout=125)
+                try:
+                    matches = json.loads(output.strip()).get("matches", [])
+                except (ValueError, AttributeError):
+                    return Result("limited", "YARA-X did not return a complete matching report.")
+                if status:
+                    skipped += 1
+                for item in matches[:200]:
+                    if (path := by_path.get(item.get("file"))) is not None:
+                        rule = str(item.get("rule", "YARA signature"))[:140]
+                        findings.append(Finding(f"YARA rule matched · {rule}",
+                                                "Local file matched a YARA Forge core rule. Review the rule and file provenance.",
+                                                path=str(path), file=user_file(path) if len(findings) < 32 else None))
+            else:
+                update(35, None, "Matching files against ClamAV malware definitions")
+                args = [str(binary), "--infected", "--no-summary", "--stdout", "--max-filesize=24M",
+                        "--max-scansize=72M", "--max-scantime=15000", f"--file-list={listing}"]
+                database = data_root / "advanced/clamav-db"
+                if database.is_dir():
+                    args.append(f"--database={database}")
+                status, output = command(args, stop, work=work, timeout=145)
+                if status not in {0, 1}:
+                    return Result("limited", "ClamAV needs a usable signature database or could not finish.")
+                for line in output.splitlines():
+                    path_text, marker, reason = line.removesuffix(" FOUND").rpartition(": ")
+                    if line.endswith(" FOUND") and marker and (path := by_path.get(path_text)) is not None:
+                        findings.append(Finding(f"ClamAV detection · {reason[:140]}",
+                                                "Local file matched a ClamAV malware signature.",
+                                                path=str(path), file=user_file(path) if len(findings) < 32 else None))
+    if findings:
+        return Result("review", f"{len(findings)} match(es) in the local file scan"
+                      + (" · scope limits applied" if skipped else ""), findings[:200])
+    if skipped:
+        return Result("limited", f"No matches among up to {len(files)} eligible files · some files were skipped.")
+    return Result("clear", f"No matches in {len(files)} files from Downloads and Desktop.")

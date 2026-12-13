@@ -29,12 +29,12 @@ def engine_imports():
                   and name.partition(".")[0] not in excluded)
 
 
-def build():
+def build(*, windows_exe=False):
     os.chdir(ROOT)
     icon = "mini-scanner.icns" if MAC else "mini-scanner.ico"
     flags = [
-        "--noconfirm", "--clean", "--onedir", "--windowed",
-        "--name", BINARY,
+        "--noconfirm", "--clean", "--onefile" if windows_exe else "--onedir", "--windowed",
+        "--name", "Angerona-Mini-Scanner-windows-x64" if windows_exe else BINARY,
         "--add-data", "LICENSE:licenses", "--add-data", "THIRD_PARTY_NOTICES.md:licenses",
         "--add-data", "mini_scanner/themeui/LICENSE:licenses/Angerona-ThemeUI",
     ]
@@ -80,3 +80,5 @@ if __name__ == "__main__":
         build()
     if args.archive:
         archive(args.archive)
+        if WINDOWS and not args.archive_only:
+            build(windows_exe=True)

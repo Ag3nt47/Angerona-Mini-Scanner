@@ -137,7 +137,7 @@ class Tools:
             if key != "zero":
                 yield key, item
 
-    def check(self, repo, emit, *, add=False, probe_zero=None, stop=None):
+    def check(self, repo, emit, *, add=False, probe_zero=None, stop=None, preview=None):
         repo = repo_name(repo)
         is_zero = repo.casefold() == ZERO_REPO.casefold()
         if is_zero:
@@ -159,6 +159,8 @@ class Tools:
         new_tag = release["tag_name"]
         if version(new_tag) is None:
             raise ValueError("The latest stable release needs a numeric version tag.")
+        if preview is not None and new_tag != preview.tag:
+            raise ValueError("The release changed after the check. Check it again before installing.")
         if tag and version(new_tag) <= version(tag):
             emit(Update(key, name, "current", f"Up to date · {tag}"))
             return
@@ -173,6 +175,8 @@ class Tools:
                 or asset.get("browser_download_url", "").casefold() != download_url.casefold()
                 or type(size) is not int or not 0 < size <= size_limit):
             raise ValueError(f"The release needs a bounded, SHA-256 verified {asset_name} asset.")
+        if preview is not None and (size != preview.size or digest[7:] != preview.digest):
+            raise ValueError("The release asset changed after the check.")
         fd, temporary = tempfile.mkstemp(prefix=".download-", dir=self.root)
         path = Path(temporary)
         try:
