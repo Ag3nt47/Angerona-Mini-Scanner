@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog
                                QMainWindow, QMessageBox, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import VERSION
+from . import VERSION, requirements
 from .add_tool import AddToolDialog
 from .advanced import AdvancedTools, CURATED, TOOL_DETAILS, locate_clam
 from .app_updates import AppUpdates
@@ -790,6 +790,21 @@ class MiniWindow(QMainWindow):
             checks.append(pool.submit(self._check_app))
             for outcome in checks:
                 outcome.result()
+        self._supply_requirements()
+
+    def _supply_requirements(self):
+        """Install what a scanner lacks and Mini Scanner can provide itself: a managed scanner
+        whose files are missing or changed, and ClamAV's signature database."""
+        for key in (*CURATED, "clam"):
+            if self.update_stop.is_set():
+                return
+            try:
+                requirements.supply(key, self.root, self.update_event.emit, self.update_stop, run=command)
+            except Cancelled:
+                return
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+                name = "ClamAV" if key == "clam" else CURATED[key][0]
+                self.update_event.emit(Update(key, name, "failed", f"Could not install what {name} needs · {exc}"[:300]))
 
     def _check_app(self):
         try:
@@ -895,7 +910,7 @@ class MiniWindow(QMainWindow):
         self.tool_dialog.setWindowTitle(name)
         self.tool_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.tool_dialog.destroyed.connect(lambda: setattr(self, "tool_dialog", None))
-        self.tool_dialog.resize(580, 282)
+        self.tool_dialog.resize(580, 340)
         self.tool_dialog.setModal(True)
         layout = QVBoxLayout(self.tool_dialog)
         layout.setContentsMargins(15, 15, 15, 15)
@@ -903,9 +918,11 @@ class MiniWindow(QMainWindow):
         scanner = next((item for item in self.batch.scanners if item.key == key), None)
         if scanner is not None or key in TOOL_DETAILS:
             layout.addWidget(label(TOOL_DETAILS.get(key, scanner.detail if scanner else ""), "MiniMuted", wrap=True))
+        if key != "app":
+            status += "\n\n" + requirements.describe(requirements.needs(key, self.root, tools=self.tools))
         text = QPlainTextEdit(status)
         text.setReadOnly(True)
-        describe(text, "The tool’s installed version or current GitHub update status.")
+        describe(text, "The tool’s installed version or update status, and what it needs to run.")
         layout.addWidget(text, 1)
         actions = QHBoxLayout()
         if release:

@@ -236,7 +236,9 @@ class AdvancedTools:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
-    def check(self, key, emit, stop, *, assets=None, run):
+    def check(self, key, emit, stop, *, assets=None, run, repair=False):
+        """Install or update a curated scanner. `repair` replaces an installed copy whose files
+        are missing or no longer match their verified download."""
         if stop.is_set():
             return
         name, repo = CURATED[key]
@@ -245,7 +247,7 @@ class AdvancedTools:
         tag, release = files[0].tag, f"https://github.com/{repo}/releases/tag/{files[0].tag}"
         previous = self.get(key)
         stamps = [item.tag for item in files]
-        if previous and previous["versions"] == stamps:
+        if previous and previous["versions"] == stamps and not repair:
             if previous.get("asset_id") not in {None, identity_for(files)}:
                 raise ValueError("This publisher changed an already-installed release asset.")
             emit(Update(key, name, "current", f"Up to date · {', '.join(stamps)}", link=release))
@@ -304,6 +306,9 @@ class AdvancedTools:
             if stop.is_set():
                 raise InterruptedError("Installation cancelled.")
             fingerprint = tree_digest(active) if key in {"lynis", "hayabusa"} else None
+            if repair and destination.is_dir() and not destination.is_symlink():
+                # The damaged copy leaves with the temporary workspace.
+                os.rename(destination, workspace / "damaged")
             if destination.exists():
                 if (sha256_file(destination / binary.name, limit) != sha256_file(binary, limit)
                         or fingerprint and tree_digest(destination) != fingerprint):

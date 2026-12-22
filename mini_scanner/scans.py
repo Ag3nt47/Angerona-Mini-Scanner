@@ -30,7 +30,9 @@ MAC = sys.platform == "darwin"
 HOME = Path.home()
 POWERSHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
 MAX_REPORT = 8 * 1024 * 1024
-ZERO_TIMEOUT = 15 * 60
+# The engine says its standard check "usually takes 15 to 20 minutes", and on Windows a scan
+# stopped at the limit leaves no report at all. Fifteen minutes ended real scans mid-check.
+ZERO_TIMEOUT = 45 * 60
 # Zero Breach reads a locked browser database from a private snapshot of up to
 # 1 GiB (its own limit), and a single-file package also unpacks itself into the
 # workspace. The workspace limit has to hold both, within the 3 GiB of free
@@ -134,6 +136,9 @@ def retire_child(child):
 
 
 def workspace_size(root, budget):
+    """Bytes under `root`, counted until they pass `budget`. A scanner creates and deletes
+    files here while this runs, and Windows refuses to describe a file that is being deleted or
+    that antivirus holds open. Such a file is left out; it must not end the scan."""
     total = 0
     pending = [root]
     while pending:
@@ -147,9 +152,9 @@ def workspace_size(root, budget):
                             total += entry.stat(follow_symlinks=False).st_size
                             if total > budget:
                                 return total
-                    except FileNotFoundError:
+                    except OSError:
                         continue
-        except FileNotFoundError:
+        except OSError:
             continue
     return total
 
@@ -194,10 +199,13 @@ def command(argv, stop, *, timeout=20, work=None, cwd=None, budget=None, on_outp
                     if os.fstat(output.fileno()).st_size > 2 * 1024 * 1024:
                         raise ValueError("Scanner output exceeded its size limit.")
                     if on_output and engine_log:
-                        with engine_log.open("rb") as live:
-                            live.seek(offset)
-                            fresh = live.read(65_536)
-                            offset = live.tell()
+                        try:
+                            with engine_log.open("rb") as live:
+                                live.seek(offset)
+                                fresh = live.read(65_536)
+                                offset = live.tell()
+                        except OSError:  # held for a moment by antivirus; the next pass reads it
+                            fresh = b""
                         *lines, fragment = (fragment + fresh).split(b"\n")
                         for line in islice(lines, 500):
                             on_output(line.decode("utf-8", errors="replace"))
@@ -399,6 +407,16 @@ def miner_name(name):
     return Path(name).name.lower().removesuffix(".exe")
 
 
+def kernel_process(process):
+    """Windows lists a few kernel processes with no image name, each a child of System."""
+    if not WINDOWS:
+        return False
+    try:
+        return process.pid in {0, 4} or process.ppid() in {0, 4}
+    except psutil.Error:
+        return False
+
+
 def process_data(stop):
     processes = []
     unavailable = 0
@@ -407,7 +425,7 @@ def process_data(stop):
         item = process.info
         if item.get("name"):
             processes.append(item)
-        else:
+        elif not kernel_process(process):
             unavailable += 1
     return processes, unavailable
 
@@ -470,7 +488,11 @@ def scan_defender(update, stop, tools):
     if exe is None:
         return Result("limited", "Microsoft Defender’s command-line scanner is unavailable.")
     update(0, None, "Running Windows quick scan")
-    code, _ = command([str(exe), "-Scan", "-ScanType", "1"], stop, timeout=1800)
+    try:
+        code, _ = command([str(exe), "-Scan", "-ScanType", "1"], stop, timeout=1800)
+    except TimeoutError:
+        return Result("limited", "Defender's quick scan did not finish in 30 minutes. Windows Security shows "
+                      "its result when it ends.", report={"kind": "defender", "scan_exit": None, "detections": None})
     if code not in {0, 2}:
         return Result("limited", f"Defender returned exit code {code}. Review Windows Security.",
                       report={"kind": "defender", "scan_exit": code, "detections": None})
@@ -518,9 +540,14 @@ def scan_posture(update, stop, tools):
             ("Windows Firewall", [str(POWERSHELL), "-NoProfile", "-NonInteractive", "-Command",
                                   "$ErrorActionPreference='Stop'; (Get-NetFirewallProfile | Select-Object -ExpandProperty Enabled) -join ','"],
              lambda text: text.lower().split(",") == ["true", "true", "true"]),
-            ("BitLocker", [str(POWERSHELL), "-NoProfile", "-NonInteractive", "-Command",
-                           "$ErrorActionPreference='Stop'; (Get-BitLockerVolume -MountPoint $env:SystemDrive).ProtectionStatus"],
-             lambda text: text.lower() in {"on", "1"})]
+            # Get-BitLockerVolume needs an administrator, so an ordinary session never got an
+            # answer. File Explorer's volume property answers anyone: 1 is on and 3 is encrypting.
+            # Every other value (2 off, 5 suspended, 0 on a Windows edition without BitLocker)
+            # means the drive is not protected now.
+            ("Drive encryption (BitLocker)", [str(POWERSHELL), "-NoProfile", "-NonInteractive", "-Command",
+                                             "$ErrorActionPreference='Stop'; [string](New-Object -ComObject Shell.Application)"
+                                             ".NameSpace($env:SystemDrive).Self.ExtendedProperty('System.Volume.BitLockerProtection')"],
+             lambda text: text in {"1", "3"})]
     elif MAC:
         checks = [("FileVault", ["/usr/bin/fdesetup", "status"], lambda text: "filevault is on." in text.lower()),
                   ("Application Firewall", ["/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate"],
@@ -775,7 +802,8 @@ class ScanBatch:
             ("hayabusa", "Hayabusa", "Windows EVTX timeline", "radar"),
             ("lynis", "Lynis", "Host hardening audit", "lock"),
         ):
-            present = locate_clam(tools.root.parent) is not None if key == "clam" else advanced.get(key) is not None
+            present = (locate_clam(tools.root.parent) is not None if key == "clam"
+                       else advanced.get(key) is not None or (advanced.root / f"{key}.json").is_file())
             if present:
                 self.advanced[key] = Scanner(key, title, detail, glyph)
         self.scanners = (*BUILTINS, *self.advanced.values(),
@@ -806,7 +834,12 @@ class ScanBatch:
 
             try:
                 verify_cancel(self.stop)
-                if key in RUNNERS:
+                from .requirements import blocker, needs
+
+                unmet = blocker(needs(key, self.tools.root.parent, tools=self.tools))
+                if unmet:
+                    result = Result("limited", unmet)
+                elif key in RUNNERS:
                     result = RUNNERS[key](update, self.stop, self.tools)
                 elif key in self.advanced:
                     result = scan_advanced(update, self.stop, self.tools, key, inventory=shared_file_scope)
@@ -814,7 +847,9 @@ class ScanBatch:
                     result = scan_pack(update, self.stop, self.packs[key])
             except Cancelled:
                 result = Result("cancelled", "Scan cancelled.")
-            except (OSError, ValueError, TimeoutError, KeyError, TypeError, AttributeError, psutil.Error, subprocess.SubprocessError) as exc:
+            except TimeoutError:
+                result = Result("limited", "The scanner did not finish within its time limit.")
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, psutil.Error, subprocess.SubprocessError) as exc:
                 message = str(exc)[:220] if not isinstance(exc, OSError) else "Required scanner input or command was unavailable."
                 result = Result("error", message or "Scanner encountered an error.")
             with self.lock:

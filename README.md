@@ -38,8 +38,8 @@ engine supplies a count. Pass, review, limited coverage and cancellation have
 separate labels. The read-only activity feed beside the radar shows the current
 scanner and collector as they report progress. A finished scan can still have
 findings or coverage gaps. Zero Breach shows the number of browser records
-checked during long scans and can preserve a partial report at its time limit
-on macOS and Linux.
+checked during long scans. Its time limit is 45 minutes; at the limit it can
+preserve a partial report on macOS and Linux.
 
 ## Scanners
 
@@ -192,6 +192,16 @@ automatically** off in **Tools & updates** to install on exit instead;
 **Restart to update** applies a verified update at any time. Source checkouts
 or installs in protected folders display the release
 link for manual installation. Microsoft Defender follows Windows Security.
+
+Every scanner's requirements are checked before it runs. A scanner that lacks
+one does not start; its card names what is missing, and the tool's details in
+**Tools & updates** list each requirement with its state. The same update
+check installs what Mini Scanner can supply itself: a curated scanner whose
+files are missing or no longer match their verified download is downloaded
+and verified again, and an installed ClamAV with no signature database gets
+one from ClamAV's own updater (`freshclam`), which checks the publisher's
+signature. What only you can supply stays yours to choose: an ordinary-user
+session for Zero Breach, a lockfile or event log to scan, ClamAV itself.
 
 ## Storage and cleanup
 
