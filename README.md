@@ -181,9 +181,16 @@ listening ports. It is declarative and has no command execution or response
 permissions. Mini Scanner checks GitHub at startup and every four hours while
 open. Installed curated scanners and packs update automatically after verification.
 The desktop app also checks the same GitHub release channel. For writable packaged
-installations, it verifies and stages a compatible release, then installs it when
-Mini Scanner exits. **Restart to update** applies a verified update and reopens
-the app. Source checkouts or installs in protected folders display the release
+installations, it downloads, verifies and stages a compatible release without
+being asked. Once the update is ready and the app has been idle for a few
+seconds, Mini Scanner shows a ten-second countdown, restarts, installs the
+update and reopens. A click or key press postpones the restart, and it waits
+for a running scan, update or patch, an open dialog, or an unsent Signal
+draft. Each downloaded package gets one automatic restart; if its install
+fails, the installed version reopens and reports why. Turn **Install updates
+automatically** off in **Tools & updates** to install on exit instead;
+**Restart to update** applies a verified update at any time. Source checkouts
+or installs in protected folders display the release
 link for manual installation. Microsoft Defender follows Windows Security.
 
 ## Storage and cleanup

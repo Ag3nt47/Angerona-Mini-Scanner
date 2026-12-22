@@ -166,14 +166,42 @@ class AppUpdates:
             write_json(self.root / "pending.json", {"asset": asset.digest, "tree": digest, "version": build, "kind": kind})
         emit(Update("app", "Mini Scanner", "ready", f"Verified {build} · installs when Mini Scanner closes", 100, 100, link))
 
-    def schedule(self, *, restart=False):
+    def installable(self):
+        """Return the staged update and this installation when the update can replace it."""
         record = self.read_ready()
         if not record or not getattr(sys, "frozen", False) or elevated():
-            return False
+            return None
         executable = Path(sys.executable)
         local = installation(executable)
         if not local or local[0] != record["kind"] or not os.access(local[1].parent, os.W_OK):
+            return None
+        return record, executable, local
+
+    def automatic(self):
+        """Return a staged update that has not had its one automatic restart yet."""
+        try:
+            ready = self.installable()
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if not ready:
+            return None
+        try:
+            if read_json(self.root / "automatic.json", 1024).get("asset") == ready[0]["asset"]:
+                return None
+        except (OSError, ValueError, AttributeError):
+            pass
+        return ready[0]
+
+    def mark_automatic(self, record):
+        # One automatic restart per staged package: a package that fails to
+        # install must not restart the app every time it opens.
+        write_json(self.root / "automatic.json", {"asset": record["asset"]})
+
+    def schedule(self, *, restart=False):
+        ready = self.installable()
+        if not ready:
             return False
+        record, executable, local = ready
         staged, binary = payload_at(self.root / record["asset"], local[0])
         if tree_digest(staged) != record["tree"]:
             raise ValueError("The staged update failed its integrity check.")
@@ -194,6 +222,8 @@ def apply_staged(root):
 
     updater = AppUpdates(root)
     stop = threading.Event()
+    job = {}
+    reopen = False
     try:
         job = read_json(updater.root / "handoff.json", 8192)
         record = job["ready"]
@@ -214,6 +244,9 @@ def apply_staged(root):
         lock.setStaleLockTime(0)
         if not lock.tryLock(3000):
             raise ValueError("Mini Scanner is still open. The verified update will retry on exit.")
+        # The app that asked for a restart has closed. If the install fails
+        # from here on, the installed version is reopened in its place.
+        reopen = True
         try:
             executable = Path(job["target"])
             local = installation(executable)
@@ -245,9 +278,23 @@ def apply_staged(root):
         finally:
             lock.unlock()
         if job["restart"]:
-            args = ["/usr/bin/open", "-n", str(target)] if kind == "mac" else [str(executable)]
-            subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            reopen_app(executable)
         return 0
     except (OSError, KeyError, ValueError, TypeError, RuntimeError, psutil.Error) as exc:
-        write_json(updater.root / "result.json", {"version": VERSION, "status": "failed", "message": str(exc)[:250]})
+        try:
+            write_json(updater.root / "result.json", {"version": VERSION, "status": "failed", "message": str(exc)[:250]})
+            if reopen and isinstance(job, dict) and job.get("restart") is True:
+                reopen_app(Path(job["target"]))
+        except (OSError, KeyError, ValueError, TypeError):
+            pass
         return 1
+
+
+def reopen_app(executable):
+    """Start the installed app again after an update attempt."""
+    local = installation(executable)
+    if not local:
+        return False
+    args = ["/usr/bin/open", "-n", str(local[1])] if local[0] == "mac" else [str(executable)]
+    subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True

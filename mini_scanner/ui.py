@@ -4,17 +4,19 @@ from __future__ import annotations
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import math
 import platform
 import shutil
 import subprocess
 from pathlib import Path
 import sys
 import threading
+import time
 
 import psutil
-from PySide6.QtCore import QLockFile, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QLockFile, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFileDialog, QGridLayout,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QGridLayout,
                                QHBoxLayout, QLineEdit, QListWidget,
                                QMainWindow, QMessageBox, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
@@ -37,6 +39,13 @@ from .tools import ZERO_REPO, Tools, Update, pack_id, repo_name
 
 PLATFORM = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(platform.system(), platform.system())
 TERMINAL = {"clear", "review", "limited", "error", "cancelled"}
+
+
+# An update that is verified and ready restarts the app by itself once the app
+# has been left alone for AUTO_IDLE seconds, after a visible countdown.
+AUTO_IDLE = 15
+AUTO_COUNTDOWN = 10
+USER_INPUT = {QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.Wheel, QEvent.Type.TouchBegin}
 
 
 class ScanCard(QAbstractButton):
@@ -119,6 +128,9 @@ class MiniWindow(QMainWindow):
         self.advanced = AdvancedTools(root)
         self.app_updates = AppUpdates(root)
         self.restart_for_update = False
+        self.auto_record = None
+        self.auto_deadline = None
+        self.last_input = 0.0
         self.stop = threading.Event()
         self.update_stop = threading.Event()
         self.workers = ThreadPoolExecutor(max_workers=3)
@@ -171,6 +183,10 @@ class MiniWindow(QMainWindow):
         self.refresh.timeout.connect(self._check_updates)
         self.refresh.start()
         QTimer.singleShot(1500, self._check_updates)
+        self.auto_timer = QTimer(self, interval=1000)
+        self.auto_timer.timeout.connect(self._auto_update_tick)
+        QApplication.instance().installEventFilter(self)
+        self._arm_auto_update()
         self.guard_timer = QTimer(self, interval=7000)
         self.guard_timer.timeout.connect(self._watch_miners)
 
@@ -578,6 +594,12 @@ class MiniWindow(QMainWindow):
         self.restart_button.clicked.connect(self._restart_update)
         self.restart_button.setVisible(bool(self.app_updates.read_ready()))
         options.addWidget(self.restart_button)
+        self.auto_install = QCheckBox("Install updates automatically")
+        describe(self.auto_install, "When a verified Mini Scanner update is ready and the app is idle, restart to install it. "
+                 "Off: the update installs when you close Mini Scanner.")
+        self.auto_install.setChecked(self._automatic_updates())
+        self.auto_install.toggled.connect(self._set_automatic_updates)
+        options.addWidget(self.auto_install)
         options.addStretch()
         layout.addLayout(options)
         self.tool_list = QListWidget()
@@ -645,6 +667,74 @@ class MiniWindow(QMainWindow):
     def _restart_update(self):
         if self.scanning or self.updating or self.patch_panel.busy_install:
             self.tool_summary.setText("Wait for the current operation to finish before restarting.")
+            return
+        self.restart_for_update = True
+        self.close()
+
+    def _automatic_updates(self):
+        try:
+            return read_json(self.root / "update-settings.json", 1024).get("automatic") is not False
+        except (OSError, ValueError, AttributeError):
+            return True
+
+    def _set_automatic_updates(self, enabled):
+        try:
+            write_json(self.root / "update-settings.json", {"automatic": bool(enabled)})
+        except OSError:
+            pass
+        self._arm_auto_update()
+
+    def eventFilter(self, watched, event):
+        if event.type() in USER_INPUT:
+            self.last_input = time.monotonic()
+        return super().eventFilter(watched, event)
+
+    def _arm_auto_update(self):
+        """Start or stop the automatic restart for a verified, staged update."""
+        self.auto_record = self.app_updates.automatic() if self.auto_install.isChecked() else None
+        if self.auto_record:
+            self.auto_timer.start()
+        else:
+            self.auto_timer.stop()
+            if self.auto_deadline is not None:
+                self.tool_summary.setText("The verified update installs when Mini Scanner closes.")
+            self.auto_deadline = None
+
+    def _auto_update_busy(self):
+        return bool(self.scanning or self.updating or self.patch_panel.busy_install
+                    or QApplication.activeModalWidget() or QApplication.activePopupWidget()
+                    or self.compose.toPlainText().strip())
+
+    def _auto_update_tick(self):
+        if not self.auto_record:
+            return
+        now = time.monotonic()
+        build = self.auto_record["version"]
+        if self._auto_update_busy() or now - self.last_input < AUTO_IDLE:
+            if self.auto_deadline is not None:
+                self.auto_deadline = None
+                text = f"Update {build} is ready · restarts to install when Mini Scanner is idle"
+                self.tool_summary.setText(text)
+                self.activity.setText("●  " + text)
+            return
+        if self.auto_deadline is None:
+            self.auto_deadline = now + AUTO_COUNTDOWN
+            self._activity(f"Update {build} verified · restarting to install")
+        remaining = math.ceil(self.auto_deadline - now)
+        if remaining > 0:
+            text = f"Update {build} verified · restarting to install in {remaining} s · click or press a key to postpone"
+            self.tool_summary.setText(text)
+            self.activity.setText("●  " + text)
+            return
+        self.auto_timer.stop()
+        self.auto_deadline = None
+        record = self.app_updates.automatic()
+        if not record or record != self.auto_record:
+            self._arm_auto_update()
+            return
+        try:
+            self.app_updates.mark_automatic(record)
+        except OSError:
             return
         self.restart_for_update = True
         self.close()
@@ -746,6 +836,7 @@ class MiniWindow(QMainWindow):
         self.updating = False
         self.check.setEnabled(True)
         self._set_tool_list()
+        self._arm_auto_update()
         if not self.started:
             self.batch = ScanBatch(self.tools, self.stop)
             self._rebuild_cards()
