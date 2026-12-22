@@ -93,7 +93,12 @@ def self_test(path):
             engine, version = Tools(root).zero_engine()
             probe = "verified metadata"
             if elevated():
-                probe = "verified bundled digest (elevated session)"
+                # The engine refuses to run elevated, so check what it would import instead.
+                from mini_scanner.engine_imports import missing
+                absent = missing(Path(engine).read_text(encoding="utf-8"))
+                if absent:
+                    raise RuntimeError("This package lacks modules Zero Breach needs: " + ", ".join(absent))
+                probe = "verified bundled digest and imports (elevated session)"
             else:
                 describe_zero(engine, version, threading.Event(), root=root)
             if launch(verification_root=root) != 0:

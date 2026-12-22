@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +10,8 @@ import tarfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from mini_scanner.engine_imports import needed  # noqa: E402 - needs the repository on the path
 PRODUCT = "Angerona Mini Scanner"
 WINDOWS = sys.platform == "win32"
 MAC = sys.platform == "darwin"
@@ -18,15 +19,7 @@ BINARY = PRODUCT if MAC else "AngeronaMiniScanner"
 def engine_imports():
     # PyInstaller cannot analyze the separately supervised Zero Breach source asset.
     engine = ROOT / "mini_scanner/assets/zero_breach/engine.py"
-    imports = set()
-    for node in ast.walk(ast.parse(engine.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            imports.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imports.add(node.module)
-    excluded = {"tkinter", "__future__"} | ({"termios", "tty", "posixpath"} if WINDOWS else {"winreg", "msvcrt"})
-    return sorted(name for name in imports if name.partition(".")[0] in sys.stdlib_module_names
-                  and name.partition(".")[0] not in excluded)
+    return needed(engine.read_text(encoding="utf-8"))
 
 
 def build(*, windows_exe=False):
