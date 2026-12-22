@@ -28,6 +28,7 @@ from .interface import (ACCENT, Radar, STATE_COLORS, STATE_NAMES, Track, button,
 from .patch_panel import PatchPanel
 from .project_scans import INPUT_LABELS, inputs, select_input
 from .review import ReviewDialog
+from .scanner_view import ScannerDialog
 from .scans import Cancelled, ScanBatch, command, describe_zero, load_review, process_data, public_report, stop_miner, store_review
 from .signal_bridge import SignalBridge, executable
 from .storage import ASSETS, cleanup_temporary, data_dir, read_json, sha256_file, write_json
@@ -48,7 +49,7 @@ class ScanCard(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(f"Open {scanner.name} scanner details")
-        bind_hover(self, f"{scanner.name} · {scanner.detail}. Click to open the scanner report.", radius=23)
+        bind_hover(self, f"{scanner.name} · {scanner.detail}. Click to open this scanner’s own report menu.", radius=23)
         self.clicked.connect(lambda: self.opened.emit(scanner.key))
         panel = card()
         outer = QVBoxLayout(self)
@@ -472,6 +473,12 @@ class MiniWindow(QMainWindow):
         self._activity(title)
 
     def _details(self, key=None):
+        if key:
+            # Each scanner opens its own report menu; responses stay in the review.
+            menu = ScannerDialog(self, self.widgets[key].scanner, self.last.get(key))
+            menu.exec()
+            if not menu.review_requested:
+                return
         records = []
         for identifier, progress in self.last.items():
             if (key is None or identifier == key) and progress.result:

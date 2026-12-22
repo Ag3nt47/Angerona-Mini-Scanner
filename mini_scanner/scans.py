@@ -31,6 +31,12 @@ HOME = Path.home()
 POWERSHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
 MAX_REPORT = 8 * 1024 * 1024
 ZERO_TIMEOUT = 15 * 60
+# Zero Breach reads a locked browser database from a private snapshot of up to
+# 1 GiB (its own limit), and a single-file package also unpacks itself into the
+# workspace. The workspace limit has to hold both, within the 3 GiB of free
+# space required before the scan starts.
+ZERO_FREE_SPACE = 3 * 1024 ** 3
+ZERO_WORKSPACE_BUDGET = 2 * 1024 ** 3
 START = Path(__file__).resolve().parent.parent / "launcher.py"
 MINER_NAMES = {"xmrig", "xmrig-proxy", "minerd", "xmr-stak", "cpuminer", "cpuminer-opt",
                "ccminer", "nbminer", "lolminer", "teamredminer", "t-rex", "gminer",
@@ -73,6 +79,8 @@ class Result:
     state: str
     message: str
     findings: list[Finding] = field(default_factory=list)
+    # Bounded facts for the scanner's own report menu (see scanner_menus).
+    report: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -228,6 +236,84 @@ def describe_zero(path, expected, stop, *, root=None):
         raise ValueError("This Zero Breach release uses an unsupported scanner contract.")
 
 
+def report_text(value, limit=300):
+    """One bounded line of plain text for a report menu."""
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        return ""
+    text = " ".join("".join(char if char.isprintable() else " " for char in str(value)).split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def report_rows(value, limit):
+    return [item for item in value if isinstance(item, dict)][:limit] if isinstance(value, list) else []
+
+
+def report_count(value):
+    return value if type(value) is int and 0 <= value < 10 ** 9 else None
+
+
+def zero_report(doc, counts):
+    """Keep the parts of a Zero Breach report that answer "have I been spied on?".
+
+    Text copied from the scanned device or from indicator feeds stays plain,
+    bounded text. A report the menu cannot read never fails the scan itself.
+    """
+    try:
+        verdict = doc.get("verdict") if isinstance(doc.get("verdict"), dict) else {}
+        indicators = doc.get("ioc_set") if isinstance(doc.get("ioc_set"), dict) else {}
+        families = indicators.get("families") if isinstance(indicators.get("families"), dict) else {}
+        modules = []
+        for key, module in list(doc.get("modules", {}).items())[:24]:
+            if not isinstance(module, dict):
+                continue
+            checks = report_rows(module.get("checks"), 400)
+            notes = module.get("notes") if isinstance(module.get("notes"), list) else []
+            modules.append({
+                "key": report_text(key, 40), "status": report_text(module.get("status"), 24).upper(),
+                "ran": sum(check.get("ran") is True for check in checks),
+                "not_run": sum(check.get("ran") is False for check in checks),
+                "hits": len(module.get("hits") or []) if isinstance(module.get("hits"), list) else 0,
+                "note": next((report_text(check.get("reason"), 260) for check in checks
+                              if check.get("ran") is False and check.get("reason")), ""),
+                "notes": [report_text(note, 260) for note in notes[:2] if report_text(note, 260)],
+            })
+        steps = []
+        for step in report_rows(doc.get("next_steps"), 6):
+            links = [link for link in step.get("links") or [] if isinstance(link, str) and len(link) <= 200]
+            steps.append({"id": report_text(step.get("id"), 40), "text": report_text(step.get("text"), 420),
+                          "links": links[:4]})
+        return {
+            "kind": "zero",
+            "verdict": report_text(verdict.get("status"), 60),
+            "doctrine": report_text(doc.get("doctrine_line"), 320),
+            "matches": counts[0], "references": counts[1], "withdrawn": counts[2],
+            "timeline": len(doc.get("timeline") or []) if isinstance(doc.get("timeline"), list) else 0,
+            "correlations": len(doc.get("correlations") or []) if isinstance(doc.get("correlations"), list) else 0,
+            "indicators": report_count(indicators.get("count")),
+            "indicator_age_days": report_count(indicators.get("age_days")),
+            "indicators_stale": indicators.get("stale") is True,
+            "families": {report_text(name, 80): report_count(total) or 0
+                         for name, total in list(families.items())[:120] if report_text(name, 80)},
+            "modules": modules,
+            "doors": [{"state": report_text(door.get("state"), 16).lower(), "title": report_text(door.get("title"), 220),
+                       "why": report_text(door.get("why"), 300), "fix": report_text(door.get("fix"), 420),
+                       "severity": report_text(door.get("severity"), 16).lower()}
+                      for door in report_rows(doc.get("doors"), 40)],
+            "leads": [{"what": report_text(lead.get("what"), 260), "location": report_text(lead.get("location"), 260),
+                       "usual_reason": report_text(lead.get("usual_reason"), 360)}
+                      for lead in report_rows(doc.get("worth_a_look"), 30)],
+            "gaps": [report_text(gap, 320) for gap in (verdict.get("gaps") or [])[:30]
+                     if report_text(gap, 320)] if isinstance(verdict.get("gaps"), list) else [],
+            "must_relay": [report_text(item.get("text"), 420) for item in report_rows(doc.get("must_relay"), 8)
+                           if report_text(item.get("text"), 420)],
+            "next_steps": [step for step in steps if step["text"]],
+            "scan_type": report_text(doc.get("scope", {}).get("scan_type"), 24),
+            "partial": doc.get("scan_state") == "partial",
+        }
+    except (AttributeError, TypeError, ValueError, KeyError):
+        return {"kind": "zero", "matches": counts[0], "references": counts[1], "withdrawn": counts[2]}
+
+
 def scan_zero(update, stop, tools):
     if elevated():
         return Result("limited", "Zero Breach requires an ordinary-user session.")
@@ -235,7 +321,7 @@ def scan_zero(update, stop, tools):
     engine, version = tools.zero_engine()
     with scratch_dir("zero", tools.root.parent) as temp:
         work = Path(temp)
-        if shutil.disk_usage(work).free < 3 * 1024 ** 3:
+        if shutil.disk_usage(work).free < ZERO_FREE_SPACE:
             return Result("limited", "Zero Breach requires 3 GiB of free temporary space.")
         report = work / "report.json"
         update(25, None, "Checking local spyware indicators")
@@ -264,7 +350,7 @@ def scan_zero(update, stop, tools):
                                          "--no-banner", "--no-version-check", "--scan-type", "default",
                                          "--indicator-cache", str(work / "cache"), "--no-feeds",
                                          "--json", str(report)),
-                              stop, work=work, timeout=ZERO_TIMEOUT, budget=256 * 1024 * 1024,
+                              stop, work=work, timeout=ZERO_TIMEOUT, budget=ZERO_WORKSPACE_BUDGET,
                               on_output=on_output, finish_on_timeout=True)
         except TimeoutError:
             return Result("limited", "Zero Breach reached its time limit before it could finish its report.")
@@ -300,12 +386,13 @@ def scan_zero(update, stop, tools):
         raise ValueError("Zero Breach returned inconsistent finding counters.")
     gaps = (doc["scan_state"] == "partial" or code == 3 or scope.get("cancelled") is True
             or verdict.get("gaps") or doc.get("coverage", {}).get("not_checked"))
+    report = zero_report(doc, counts)
     if counts[0]:
         summary = f"{counts[0]} spyware indicator(s) to review"
-        return Result("review", summary + (" · coverage gaps" if gaps else ""), findings)
+        return Result("review", summary + (" · coverage gaps" if gaps else ""), findings, report)
     if gaps:
-        return Result("limited", "Zero Breach reported coverage gaps.", findings)
-    return Result("clear", "Completed within the recorded Zero Breach coverage.", findings)
+        return Result("limited", "Zero Breach reported coverage gaps.", findings, report)
+    return Result("clear", "Completed within the recorded Zero Breach coverage.", findings, report)
 
 
 def miner_name(name):
@@ -339,11 +426,13 @@ def scan_miners(update, stop, tools):
         if index % 20 == 0 or index == len(processes):
             current = index * 100 // max(1, len(processes))
             update(30 + current * 69 // 100, current, "Matching known miner signatures")
+    report = {"kind": "miner", "processes": len(processes), "unreadable": unavailable,
+              "signatures": len(MINER_NAMES), "matches": len(findings)}
     if findings:
-        return Result("review", f"{len(findings)} mining-related process(es) to review", findings[:200])
+        return Result("review", f"{len(findings)} mining-related process(es) to review", findings[:200], report)
     if unavailable or not processes:
-        return Result("limited", f"{len(processes)} processes inspected · {unavailable} unreadable.")
-    return Result("clear", f"No known miner names among {len(processes)} accessible processes.")
+        return Result("limited", f"{len(processes)} processes inspected · {unavailable} unreadable.", report=report)
+    return Result("clear", f"No known miner names among {len(processes)} accessible processes.", report=report)
 
 
 def stop_miner(item, *, expected_hash=None, force=False):
@@ -383,7 +472,8 @@ def scan_defender(update, stop, tools):
     update(0, None, "Running Windows quick scan")
     code, _ = command([str(exe), "-Scan", "-ScanType", "1"], stop, timeout=1800)
     if code not in {0, 2}:
-        return Result("limited", f"Defender returned exit code {code}. Review Windows Security.")
+        return Result("limited", f"Defender returned exit code {code}. Review Windows Security.",
+                      report={"kind": "defender", "scan_exit": code, "detections": None})
     update(75, None, "Checking Windows Security detections")
     query = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
              "$items=@(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -gt "
@@ -398,6 +488,8 @@ def scan_defender(update, stop, tools):
                 detections = data[:80]
         except ValueError:
             pass
+    report = {"kind": "defender", "scan_exit": code,
+              "detections": None if detections is None else len(detections)}
     if code == 2 or detections:
         findings = []
         for record in detections or []:
@@ -414,10 +506,10 @@ def scan_defender(update, stop, tools):
         if not findings:
             findings.append(Finding("Microsoft Defender reported a detection",
                                     "Review Windows Security → Protection history for the threat and affected resources."))
-        return Result("review", "Defender needs review in Windows Security.", findings[:200])
+        return Result("review", "Defender needs review in Windows Security.", findings[:200], report)
     if detections is None:
-        return Result("limited", "Quick scan returned. Detection history could not be read.")
-    return Result("clear", "Defender quick scan completed · no recent detections reported.")
+        return Result("limited", "Quick scan returned. Detection history could not be read.", report=report)
+    return Result("clear", "Defender quick scan completed · no recent detections reported.", report=report)
 
 
 def scan_posture(update, stop, tools):
@@ -438,30 +530,38 @@ def scan_posture(update, stop, tools):
         firewall = next((path for path in ("/usr/sbin/ufw", "/usr/bin/firewall-cmd") if Path(path).is_file()), "")
         checks = [("Firewall", [firewall, "status"] if firewall.endswith("ufw") else [firewall, "--state"],
                    lambda text: text.lower() == "running" or "status: active" in text.lower())]
-    findings, gaps = [], []
+    findings, gaps, controls = [], [], []
     for index, (name, argv, enabled) in enumerate(checks):
         update(index * 100 // len(checks), None, f"Checking {name}")
         if not argv[0]:
             gaps.append(name)
+            controls.append({"name": name, "state": "unverified"})
             continue
         try:
             code, output = command(argv, stop)
         except (OSError, TimeoutError):
             gaps.append(name)
+            controls.append({"name": name, "state": "unverified"})
             continue
         if code != 0 or not output.strip():
             if argv[0].endswith("firewall-cmd") and output.strip() == "not running":
                 findings.append(Finding(name + " is inactive", "Review the host security settings."))
+                controls.append({"name": name, "state": "off"})
             else:
                 gaps.append(name)
+                controls.append({"name": name, "state": "unverified"})
         elif not enabled(output.strip()):
             findings.append(Finding(name + " needs review", "The enabled state was not reported by the platform."))
+            controls.append({"name": name, "state": "off"})
+        else:
+            controls.append({"name": name, "state": "on"})
     suffix = " · unavailable: " + ", ".join(gaps) if gaps else ""
+    report = {"kind": "posture", "controls": controls}
     if findings:
-        return Result("review", f"{len(findings)} security control(s) need review{suffix}", findings)
+        return Result("review", f"{len(findings)} security control(s) need review{suffix}", findings, report)
     if gaps:
-        return Result("limited", f"Some security controls could not be verified{suffix}")
-    return Result("clear", "Checked platform security controls are enabled.")
+        return Result("limited", f"Some security controls could not be verified{suffix}", report=report)
+    return Result("clear", "Checked platform security controls are enabled.", report=report)
 
 
 def scan_startup(update, stop, tools):
@@ -473,18 +573,23 @@ def scan_startup(update, stop, tools):
     else:
         paths = [Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "autostart",
                  Path("/etc/xdg/autostart"), HOME / ".config/systemd/user", Path("/etc/systemd/system")]
-    findings, checked, gaps = [], 0, 0
+    findings, checked, gaps, locations = [], 0, 0, []
     for index, directory in enumerate(paths):
         verify_cancel(stop)
         update(index * 100 // len(paths), None, f"Inspecting {directory.name}")
+        location = {"path": str(directory)[:260], "entries": 0, "flagged": 0, "state": "checked"}
+        locations.append(location)
+        before = len(findings)
         try:
             with os.scandir(directory) as items:
                 for count, item in enumerate(items):
                     verify_cancel(stop)
                     if count >= 1500:
                         gaps += 1
+                        location["state"] = "truncated"
                         break
                     checked += 1
+                    location["entries"] += 1
                     extension = Path(item.name).suffix.lower()
                     if ((WINDOWS and extension in {".vbs", ".js", ".ps1", ".cmd", ".bat"})
                             or (not WINDOWS and item.is_symlink()
@@ -493,33 +598,43 @@ def scan_startup(update, stop, tools):
                                                 "Startup script or broken startup link. Review whether it is expected.",
                                                 path=item.path, file=user_file(item.path) if len(findings) < 32 else None))
         except FileNotFoundError:
-            continue
+            location["state"] = "missing"
         except OSError:
             gaps += 1
+            location["state"] = "unreadable"
+        location["flagged"] = len(findings) - before
     if WINDOWS:
         import winreg
-        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for hive, hive_name in ((winreg.HKEY_CURRENT_USER, "HKCU"), (winreg.HKEY_LOCAL_MACHINE, "HKLM")):
             for path in (r"Software\Microsoft\Windows\CurrentVersion\Run",
                          r"Software\Microsoft\Windows\CurrentVersion\RunOnce"):
                 verify_cancel(stop)
+                location = {"path": hive_name + "\\" + path, "entries": 0, "flagged": 0, "state": "checked"}
+                locations.append(location)
+                before = len(findings)
                 try:
                     with winreg.OpenKey(hive, path) as key:
                         for index in range(min(winreg.QueryInfoKey(key)[1], 500)):
                             name, value, _ = winreg.EnumValue(key, index)
                             checked += 1
+                            location["entries"] += 1
                             if isinstance(value, str) and re.search(r"(?i)\b(?:powershell|wscript|mshta)(?:\.exe)?\b", value):
                                 findings.append(Finding(f"Registry startup entry · {name[:120]}",
                                                         "A script host is configured to run at sign-in.",
                                                         path=path + "\\" + name))
                 except FileNotFoundError:
-                    continue
+                    location["state"] = "missing"
                 except OSError:
                     gaps += 1
+                    location["state"] = "unreadable"
+                location["flagged"] = len(findings) - before
+    report = {"kind": "startup", "locations": locations, "entries": checked}
     if findings:
-        return Result("review", f"{len(findings)} startup entries to review · {checked} entries inspected", findings[:200])
+        return Result("review", f"{len(findings)} startup entries to review · {checked} entries inspected",
+                      findings[:200], report)
     if gaps:
-        return Result("limited", f"{checked} entries inspected · {gaps} startup locations have gaps.")
-    return Result("clear", f"{checked} entries inspected in selected startup locations.")
+        return Result("limited", f"{checked} entries inspected · {gaps} startup locations have gaps.", report=report)
+    return Result("clear", f"{checked} entries inspected in selected startup locations.", report=report)
 
 
 def local_listeners():
@@ -555,7 +670,7 @@ def scan_network(update, stop, tools):
     update(0, None, "Reading local TCP listeners")
     listeners, partial = accessible_listeners(stop)
     verify_cancel(stop)
-    findings = []
+    findings, exposed, local_only = [], [], 0
     update(65, 0, "Reviewing listener scope")
     for host, port, pid in sorted(listeners, key=lambda row: (row[0], row[1], row[2] or 0)):
         try:
@@ -563,15 +678,25 @@ def scan_network(update, stop, tools):
         except ValueError:
             partial = True
             continue
-        if not loopback:
-            findings.append(Finding(f"TCP {port} · non-loopback listener",
-                                    f"Bound to {host}. Review whether this listener is expected.", pid=pid))
+        if loopback:
+            local_only += 1
+            continue
+        findings.append(Finding(f"TCP {port} · non-loopback listener",
+                                f"Bound to {host}. Review whether this listener is expected.", pid=pid))
+        if len(exposed) < 60:
+            try:
+                program = psutil.Process(pid).name()[:80] if pid else ""
+            except (psutil.Error, OSError, ValueError):
+                program = ""
+            exposed.append({"port": port, "host": host[:64], "pid": pid, "program": program})
     suffix = " · current-user visibility" if partial else ""
+    report = {"kind": "network", "listeners": len(listeners), "local_only": local_only,
+              "exposed": exposed, "partial": bool(partial)}
     if findings:
-        return Result("review", f"{len(findings)} non-loopback listeners{suffix}", findings[:200])
+        return Result("review", f"{len(findings)} non-loopback listeners{suffix}", findings[:200], report)
     if partial:
-        return Result("limited", "No exposed listeners in the visible inventory; coverage is limited.")
-    return Result("clear", f"{len(listeners)} local TCP listener(s) reviewed.")
+        return Result("limited", "No exposed listeners in the visible inventory; coverage is limited.", report=report)
+    return Result("clear", f"{len(listeners)} local TCP listener(s) reviewed.", report=report)
 
 
 def scan_pack(update, stop, item):
@@ -619,11 +744,14 @@ def scan_pack(update, stop, item):
         if index % 10 == 0 or index == len(rules):
             current = index * 100 // len(rules)
             update(35 + current * 64 // 100, current, "Evaluating local rules")
+    report = {"kind": "pack", "rules": len(rules), "types": sorted(types), "matches": len(findings),
+              "processes": len(processes), "gaps": int(gaps)}
     if findings:
-        return Result("review", f"{len(findings)} rule matches" + (" · limited inventory" if gaps else ""), findings[:200])
+        return Result("review", f"{len(findings)} rule matches" + (" · limited inventory" if gaps else ""),
+                      findings[:200], report)
     if gaps:
-        return Result("limited", "Rules evaluated with partial host visibility.")
-    return Result("clear", f"{len(rules)} local indicator rules evaluated.")
+        return Result("limited", "Rules evaluated with partial host visibility.", report=report)
+    return Result("clear", f"{len(rules)} local indicator rules evaluated.", report=report)
 
 
 RUNNERS = {"zero": scan_zero, "miner": scan_miners, "defender": scan_defender,
@@ -725,7 +853,8 @@ def store_review(root, scanners, state):
         record = {field: getattr(progress, field) for field in ("state", "overall", "current", "task")}
         if progress.result:
             record["result"] = {"state": progress.result.state, "message": progress.result.message,
-                                "findings": [asdict(item) for item in progress.result.findings[:remaining]]}
+                                "findings": [asdict(item) for item in progress.result.findings[:remaining]],
+                                "report": progress.result.report if isinstance(progress.result.report, dict) else {}}
             remaining -= len(record["result"]["findings"])
         payload["progress"][key] = record
     # File identities contain Path values. Preserve paths as strings on disk.
@@ -751,7 +880,9 @@ def load_review(root):
                     if info := raw.get("file"):
                         raw["file"] = FileIdentity(**dict(info, path=Path(info["path"])))
                     findings.append(Finding(**raw))
-                item["result"] = Result(values["state"], values["message"], findings)
+                facts = values.get("report")
+                item["result"] = Result(values["state"], values["message"], findings,
+                                        facts if isinstance(facts, dict) else {})
             states[scanner.key] = Progress(scanner.key, **item)
         return scanners, states, report["timestamp"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -930,9 +1061,11 @@ def scan_advanced(update, stop, tools, key, *, inventory=None):
                         findings.append(Finding(f"ClamAV detection · {reason[:140]}",
                                                 "Local file matched a ClamAV malware signature.",
                                                 path=str(path), file=user_file(path) if len(findings) < 32 else None))
+    report = {"kind": "files", "files": len(files), "skipped": int(skipped), "matches": len(findings)}
     if findings:
         return Result("review", f"{len(findings)} match(es) in the local file scan"
-                      + (" · scope limits applied" if skipped else ""), findings[:200])
+                      + (" · scope limits applied" if skipped else ""), findings[:200], report)
     if skipped:
-        return Result("limited", f"No matches among up to {len(files)} eligible files · some files were skipped.")
-    return Result("clear", f"No matches in {len(files)} files from Downloads and Desktop.")
+        return Result("limited", f"No matches among up to {len(files)} eligible files · some files were skipped.",
+                      report=report)
+    return Result("clear", f"No matches in {len(files)} files from Downloads and Desktop.", report=report)

@@ -59,9 +59,42 @@ on macOS and Linux.
 | Lynis (optional) | Runs local macOS and Linux hardening audits under the current user's permissions. |
 | ClamAV (optional) | Local malware signature matches once the engine and current definitions are installed. |
 
+## Scanner menus
+
+Click anywhere on a scanner card to open that scanner's own report menu. Each
+menu answers one question in plain language, lists what the scanner reveals,
+and shows what it looked at, what it found and what it could not check.
+
+| Scanner | Question its menu answers |
+| --- | --- |
+| Zero Breach | Have I been spied on? |
+| Crypto Miner Guard | Is something mining on this device? |
+| Microsoft Defender | Has Windows caught malware? |
+| System Posture | Are the built-in protections on? |
+| Startup Audit | What starts by itself? |
+| Network Exposure | What can reach this device over the network? |
+
+Optional tools and scanner packs have menus of their own.
+
+The Zero Breach menu shows how many published spyware indicators matched, the
+spyware families it compared against (mercenary spyware delivered by
+zero-click and one-click attacks is listed separately), each place it looked
+with its result, settings that make spying easier, and every place it could
+not check. A match is evidence to review, not proof of infection. A scan with
+no matches means no *known* indicators were found in the places it could
+read; it is not a clean bill of health, and an unchecked place is never shown
+as clean. The menu links to the Access Now Digital Security Helpline and the
+Amnesty International Security Lab.
+
+![Synthetic Zero Breach menu with matched indicators](docs/demos/scanner-menu.png)
+
+**Review findings** in a menu opens that scanner's findings with their
+response actions. **Copy report** copies the menu as plain text.
+
 ## Review and respond
 
-Open **Review findings** for all results, or click anywhere on a scanner card to open its details.
+Open **Review findings** for all results, or open a scanner's menu and choose
+**Review findings** there for that scanner alone.
 Each row identifies the reporting scanner by name and icon. The review shows the
 reason, PID, suspect path and file fingerprint when available. **File tree**
 shows the full location and directory hierarchy for the selected finding. **Kill process** and **Block miner** apply to verified same-user
@@ -154,6 +187,10 @@ the app. Source checkouts or installs in protected folders display the release
 link for manual installation. Microsoft Defender follows Windows Security.
 
 ## Storage and cleanup
+
+Zero Breach works on private copies of locked browser databases, so a scan
+needs at least 3 GB of free disk space and may use up to 2 GB of temporary
+storage while it runs.
 
 Scanner workspaces, transient logs, and partially prepared downloads are
 removed when their operations finish. At startup, Mini Scanner also clears
