@@ -45,8 +45,15 @@ def pack_id(repo):
     return "pack-" + hashlib.sha256(repo.lower().encode()).hexdigest()[:16]
 
 
-def checked_pack(path):
-    payload = read_json(path, MAX_PACK)
+def checked_pack(path, *, expected_sha256):
+    """Validate and decode exactly the bytes covered by the recorded digest."""
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_PACK + 1)
+    if len(raw) > MAX_PACK:
+        raise ValueError("The rule pack exceeds its size limit.")
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("The rule pack no longer matches its recorded digest.")
+    payload = json.loads(raw)
     if (type(payload) is not dict or set(payload) != {"schema", "name", "rules"}
             or type(payload.get("schema")) is not int or payload["schema"] != 1
             or not isinstance(payload.get("name"), str) or not 1 <= len(payload["name"]) <= 60
@@ -262,7 +269,7 @@ class Tools:
             if is_zero:
                 probe_zero(path, ".".join(map(str, version(new_tag))))
             else:
-                name = checked_pack(path)["name"]
+                name = checked_pack(path, expected_sha256=digest[7:])["name"]
             if stop is not None and stop.is_set():
                 raise InterruptedError("Update cancelled.")
             emit(Update(key, name, "installing", "Activating verified release", 100, 80, link))

@@ -23,7 +23,7 @@ import psutil
 
 from .response import FileIdentity, user_file
 from .storage import read_json, scratch_dir, sha256_file
-from .tools import MAX_PACK, Tools, checked_pack
+from .tools import Tools, checked_pack
 
 WINDOWS = sys.platform == "win32"
 MAC = sys.platform == "darwin"
@@ -441,9 +441,9 @@ def process_data(stop):
     return processes, unavailable
 
 
-def scan_miners(update, stop, inventory=None):
+def scan_miners(update, stop, tools):
     update(0, None, "Reading process inventory")
-    processes, unavailable = inventory.processes() if inventory else process_data(stop)
+    processes, unavailable = tools.processes() if isinstance(tools, _ScanInventory) else process_data(stop)
     findings = []
     for index, item in enumerate(processes, 1):
         verify_cancel(stop)
@@ -704,9 +704,9 @@ def accessible_listeners(stop):
         return set(), True
 
 
-def scan_network(update, stop, inventory=None):
+def scan_network(update, stop, tools):
     update(0, None, "Reading local TCP listeners")
-    listeners, partial = inventory.listeners() if inventory else accessible_listeners(stop)
+    listeners, partial = tools.listeners() if isinstance(tools, _ScanInventory) else accessible_listeners(stop)
     verify_cancel(stop)
     findings, exposed, local_only = [], [], 0
     update(65, 0, "Reviewing listener scope")
@@ -783,9 +783,7 @@ class _ScanInventory:
 
 
 def scan_pack(update, stop, item, *, inventory=None):
-    if sha256_file(item["path"], MAX_PACK) != item["sha256"]:
-        raise ValueError("The installed rule pack no longer matches its recorded digest.")
-    rules = checked_pack(item["path"])["rules"]
+    rules = checked_pack(item["path"], expected_sha256=item["sha256"])["rules"]
     types = {rule["type"] for rule in rules}
     update(0, None, "Preparing local indicator inventory")
     inventory = inventory or _ScanInventory(stop)

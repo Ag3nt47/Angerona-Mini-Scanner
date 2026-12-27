@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from mini_scanner import project_scans, scans
+from mini_scanner import project_scans, scans, tools
 
 
 class ScannerTests(unittest.TestCase):
@@ -35,6 +35,7 @@ class ScannerTests(unittest.TestCase):
             listeners = {("127.0.0.1", 8100, 10)}
             with patch.object(scans, "process_data", return_value=(processes, 1)) as processes_read, \
                     patch.object(scans, "accessible_listeners", return_value=(listeners, True)) as ports_read, \
+                    patch.object(scans, "checked_pack", wraps=scans.checked_pack) as verified, \
                     patch.object(scans, "sha256_file", wraps=scans.sha256_file) as hashed:
                 for run, expected in enumerate((["name", "digest", "port"], ["name", "port"]), 1):
                     state = batch.run(lambda _: None)
@@ -46,8 +47,38 @@ class ScannerTests(unittest.TestCase):
                     self.assertEqual(processes_read.call_count, run)
                     self.assertEqual(ports_read.call_count, run)
                     self.assertEqual(sum(c.args[0] == sample for c in hashed.call_args_list), run)
-                    self.assertEqual(sum(c.args[0] == pack for c in hashed.call_args_list), len(keys) * run)
+                    self.assertEqual(verified.call_count, len(keys) * run)
                     sample.write_bytes(b"changed")
+
+    def test_standalone_scanners_still_accept_tools(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = tools.Tools(Path(folder))
+            stop = threading.Event()
+            with patch.object(scans, "process_data", return_value=([], 0)) as processes, \
+                    patch.object(scans, "accessible_listeners", return_value=(set(), False)) as listeners:
+                scans.scan_miners(lambda *_: None, stop, tools=source)
+                scans.scan_network(lambda *_: None, stop, source)
+                processes.assert_called_once_with(stop)
+                listeners.assert_called_once_with(stop)
+
+    def test_only_verified_bytes_are_parsed_and_pack_size_is_bounded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pack = Path(folder) / "rules.pack"
+            rules = [{"title": "port", "type": "listen_port", "value": "8100"}]
+            pack.write_text(json.dumps({"name": "Test", "schema": 1, "rules": rules}), encoding="utf-8")
+            item = {"path": pack, "sha256": scans.sha256_file(pack, tools.MAX_PACK)}
+            with patch.object(Path, "open", wraps=pack.open) as opened, \
+                    patch.object(scans, "accessible_listeners", return_value=(set(), False)):
+                result = scans.scan_pack(lambda *_: None, threading.Event(), item)
+                self.assertEqual(result.state, "clear")
+                opened.assert_called_once_with("rb")
+
+            pack.write_bytes(b"unverified")
+            with self.assertRaisesRegex(ValueError, "digest"):
+                scans.scan_pack(lambda *_: None, threading.Event(), item)
+            pack.write_bytes(bytes(tools.MAX_PACK + 1))
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                scans.scan_pack(lambda *_: None, threading.Event(), item)
 
     def test_cached_inventories_respect_cancel_and_collect_only_requested_data(self):
         stop = threading.Event()
