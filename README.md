@@ -203,6 +203,21 @@ one from ClamAV's own updater (`freshclam`), which checks the publisher's
 signature. What only you can supply stays yours to choose: an ordinary-user
 session for Zero Breach, a lockfile or event log to scan, ClamAV itself.
 
+## Scan performance
+
+Within a scan, Crypto Miner Guard and Network Exposure share their process
+and TCP listener inventories with local rule packs. Packs that check file
+fingerprints also share one bounded pass over the executables. Each pack
+still verifies its own rules and reports gaps. The next scan collects fresh
+inventories. Cancelling a scan leaves any confirmed miner watch active for
+the rest of the desktop session.
+
+Run `python -m scripts.benchmark_scans` from a source checkout with the
+runtime dependencies installed. It reports median elapsed time and parent
+CPU time over seven runs for synthetic rule packs, offscreen desktop updates
+and a short child process. These timings exclude full antivirus scans,
+screen painting and GPU performance.
+
 ## Storage and cleanup
 
 Zero Breach works on private copies of locked browser databases, so a scan

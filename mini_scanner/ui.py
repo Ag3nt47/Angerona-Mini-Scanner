@@ -54,6 +54,7 @@ class ScanCard(QAbstractButton):
     def __init__(self, scanner):
         super().__init__()
         self.scanner = scanner
+        self._displayed = None
         self.setObjectName("MiniScanCard")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -85,6 +86,7 @@ class ScanCard(QAbstractButton):
         self.now = label("", "MiniTask")
         grid.addWidget(self.now, 3, 0, 1, 2)
         self.percent = label("", "MiniNumber")
+        describe(self.percent, f"{scanner.name} overall workflow progress.")
         self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         grid.addWidget(self.percent, 3, 2)
         grid.setColumnStretch(1, 1)
@@ -100,10 +102,15 @@ class ScanCard(QAbstractButton):
             super().keyPressEvent(event)
 
     def display(self, progress):
-        self.state.setText(STATE_NAMES[progress.state])
-        self.state.setStyleSheet(f"color: {STATE_COLORS[progress.state]}; font-weight: 700;")
-        describe(self.state, f"{self.scanner.name} status · {STATE_NAMES[progress.state]}.")
-        describe(self.percent, f"{self.scanner.name} overall workflow progress.")
+        # A batch publishes all the cards when any one scanner advances.
+        fields = (progress.state, progress.overall, progress.current, progress.task)
+        if fields == self._displayed:
+            return
+        if self._displayed is None or progress.state != self._displayed[0]:
+            self.state.setText(STATE_NAMES[progress.state])
+            self.state.setStyleSheet(f"color: {STATE_COLORS[progress.state]}; font-weight: 700;")
+            describe(self.state, f"{self.scanner.name} status · {STATE_NAMES[progress.state]}.")
+        self._displayed = fields
         self.percent.setText("—" if progress.state == "unavailable" else f"{progress.overall}%")
         self.track.set_value(progress.overall)
         current = f"{progress.current}%" if progress.current is not None else "—"
@@ -133,6 +140,7 @@ class MiniWindow(QMainWindow):
         self.last_input = 0.0
         self.stop = threading.Event()
         self.update_stop = threading.Event()
+        self.guard_stop = threading.Event()
         self.workers = ThreadPoolExecutor(max_workers=3)
         self.updating = self.scanning = self.guard_busy = self.started = False
         self.responded_files = set()
@@ -515,12 +523,12 @@ class MiniWindow(QMainWindow):
     def _guard_work(self, fingerprints):
         try:
             username = psutil.Process().username()
-            processes, _ = process_data(threading.Event())
+            processes, _ = process_data(self.guard_stop)
             visible = set()
             remaining = 256 * 1024 * 1024
             for item in processes:
-                if self.stop.is_set() and not self.scanning:
-                    break
+                if self.guard_stop.is_set():
+                    return
                 path = item["exe"]
                 identity = (item["pid"], item["create_time"], path)
                 if not path or item["username"] != username:
@@ -537,13 +545,17 @@ class MiniWindow(QMainWindow):
                         continue
                     remaining -= size
                     fingerprint = sha256_file(Path(path), size)
-                    if fingerprint in fingerprints:
+                    if fingerprint in fingerprints and not self.guard_stop.is_set():
                         stop_miner(item, expected_hash=fingerprint)
                         self.guard_event.emit(f"Blocked a restarted miner · PID {item['pid']}")
                     visible.add(identity)
                 except (OSError, ValueError, psutil.Error):
                     continue
-            self.last_guard_checks = visible
+            # A newly approved fingerprint invalidates the previous checks.
+            if fingerprints == self.guarded:
+                self.last_guard_checks = visible
+        except Cancelled:
+            return
         finally:
             self.guard_busy = False
 
@@ -845,7 +857,14 @@ class MiniWindow(QMainWindow):
             self.tool_summary.setText(f"{item.name} · {item.message}")
         elif item.state == "failed":
             self.tool_summary.setText(f"{item.name} · {item.message[:180]}")
-        self._set_tool_list()
+        if item.state == "downloading" and item.key in self.tool_metadata:
+            # Keep the selection and installed-tool inventory while bytes arrive.
+            for index, key in enumerate(self.tool_keys):
+                if key == item.key or (item.key == "app" and key in {"miner", "posture", "startup", "network"}):
+                    self._set_tool_row(index, self.tool_metadata[key][0], "")
+            self._tool_selected(self.tool_list.currentRow())
+        else:
+            self._set_tool_list()
 
     def _updates_complete(self):
         self.updating = False
@@ -877,25 +896,30 @@ class MiniWindow(QMainWindow):
         self.tool_keys = []
         self.tool_metadata = {}
         for key in dict.fromkeys((*rows, *self.updates)):
-            item = self.updates.get(key)
-            if key in {"miner", "posture", "startup", "network"} and self.updates.get("app", None):
-                item = self.updates["app"]
-            name, detail = rows.get(key, ("GitHub scanner pack", ""))
-            if item:
-                detail = item.message
-                if item.download is not None:
-                    detail += f"  ·  Download {item.download}%"
-                if item.install is not None:
-                    detail += f"  ·  Install {item.install}%"
-                if key == item.key:
-                    name = item.name
             self.tool_keys.append(key)
-            self.tool_metadata[key] = (name, detail, item.link if item else "")
-            self.tool_list.addItem(f"{name}\n{detail[:235]}")
-            self.tool_list.item(self.tool_list.count() - 1).setToolTip(tooltip_text(f"{name}\n{detail}"))
+            self.tool_list.addItem("")
+            self._set_tool_row(len(self.tool_keys) - 1, *rows.get(key, ("GitHub scanner pack", "")))
         if selected in self.tool_keys:
             self.tool_list.setCurrentRow(self.tool_keys.index(selected))
         self._tool_selected(self.tool_list.currentRow())
+
+    def _set_tool_row(self, index, name, detail):
+        key = self.tool_keys[index]
+        item = self.updates.get(key)
+        if key in {"miner", "posture", "startup", "network"} and "app" in self.updates:
+            item = self.updates["app"]
+        if item:
+            detail = item.message
+            if item.download is not None:
+                detail += f"  ·  Download {item.download}%"
+            if item.install is not None:
+                detail += f"  ·  Install {item.install}%"
+            if key == item.key:
+                name = item.name
+        self.tool_metadata[key] = (name, detail, item.link if item else "")
+        row = self.tool_list.item(index)
+        row.setText(f"{name}\n{detail[:235]}")
+        row.setToolTip(tooltip_text(f"{name}\n{detail}"))
 
     def _tool_details(self, selected):
         index = self.tool_list.row(selected)
@@ -1076,6 +1100,7 @@ class MiniWindow(QMainWindow):
         self.stop.set()
         self.patch_panel.stop.set()
         self.update_stop.set()
+        self.guard_stop.set()
         self.guard_timer.stop()
         self.bridge.disconnect()
         try:

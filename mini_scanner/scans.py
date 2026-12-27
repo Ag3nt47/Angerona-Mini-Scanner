@@ -184,9 +184,20 @@ def command(argv, stop, *, timeout=20, work=None, cwd=None, budget=None, on_outp
         with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                               cwd=cwd or work, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
             try:
+                # Windows can wait on the process handle. On POSIX a timed
+                # Popen.wait can busy-poll, so probe once early then use the
+                # regular interruptible interval for long-running scans.
+                first = True
                 while child.poll() is None:
-                    if stop.wait(0.25):
-                        raise Cancelled()
+                    if WINDOWS:
+                        try:
+                            child.wait(timeout=0.25)
+                        except subprocess.TimeoutExpired:
+                            pass
+                    else:
+                        stop.wait(0.03 if first else 0.25)
+                        first = False
+                    verify_cancel(stop)
                     if child.poll() is not None:
                         break
                     if time.monotonic() >= deadline:
@@ -430,9 +441,9 @@ def process_data(stop):
     return processes, unavailable
 
 
-def scan_miners(update, stop, tools):
+def scan_miners(update, stop, inventory=None):
     update(0, None, "Reading process inventory")
-    processes, unavailable = process_data(stop)
+    processes, unavailable = inventory.processes() if inventory else process_data(stop)
     findings = []
     for index, item in enumerate(processes, 1):
         verify_cancel(stop)
@@ -693,9 +704,9 @@ def accessible_listeners(stop):
         return set(), True
 
 
-def scan_network(update, stop, tools):
+def scan_network(update, stop, inventory=None):
     update(0, None, "Reading local TCP listeners")
-    listeners, partial = accessible_listeners(stop)
+    listeners, partial = inventory.listeners() if inventory else accessible_listeners(stop)
     verify_cancel(stop)
     findings, exposed, local_only = [], [], 0
     update(65, 0, "Reviewing listener scope")
@@ -726,41 +737,74 @@ def scan_network(update, stop, tools):
     return Result("clear", f"{len(listeners)} local TCP listener(s) reviewed.", report=report)
 
 
-def scan_pack(update, stop, item):
+def _process_hashes(stop, read_processes):
+    processes, _ = read_processes()
+    hashes = {}
+    paths = sorted({process["exe"] for process in processes if process["exe"]})
+    gaps = sum(not process["exe"] for process in processes) + max(0, len(paths) - 96)
+    remaining = 256 * 1024 * 1024
+    for path in paths[:96]:
+        verify_cancel(stop)
+        try:
+            file = Path(path)
+            info = file.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > min(remaining, 32 * 1024 * 1024):
+                gaps += 1
+                continue
+            remaining -= info.st_size
+            hashes[sha256_file(file, info.st_size)] = path
+        except (OSError, ValueError):
+            gaps += 1
+    return hashes, gaps
+
+
+class _ScanInventory:
+    """One lazy snapshot per resource per run. Unrelated collectors run in parallel."""
+
+    def __init__(self, stop):
+        def shared(collect, *args):
+            lock = threading.Lock()
+            snapshot = None
+
+            def read():
+                nonlocal snapshot
+                with lock:
+                    verify_cancel(stop)
+                    if snapshot is None:
+                        snapshot = collect(stop, *args)
+                    return snapshot
+
+            return read
+
+        self.files = shared(file_scope)
+        self.processes = shared(process_data)
+        self.listeners = shared(accessible_listeners)
+        self.hashes = shared(_process_hashes, self.processes)
+
+
+def scan_pack(update, stop, item, *, inventory=None):
     if sha256_file(item["path"], MAX_PACK) != item["sha256"]:
         raise ValueError("The installed rule pack no longer matches its recorded digest.")
     rules = checked_pack(item["path"])["rules"]
     types = {rule["type"] for rule in rules}
     update(0, None, "Preparing local indicator inventory")
-    processes, gaps = process_data(stop) if types & {"process_name", "process_sha256"} else ([], 0)
+    inventory = inventory or _ScanInventory(stop)
+    processes, gaps = inventory.processes() if types & {"process_name", "process_sha256"} else ([], 0)
     names = {process["name"].casefold(): process for process in processes}
     hashes = {}
     ports = {}
     if "listen_port" in types:
-        listeners, partial = accessible_listeners(stop)
+        listeners, partial = inventory.listeners()
         gaps += partial
         ports = {port: pid for _, port, pid in listeners}
     if "process_sha256" in types:
-        paths = sorted({process["exe"] for process in processes if process["exe"]})
-        gaps += sum(not process["exe"] for process in processes) + max(0, len(paths) - 96)
-        remaining = 256 * 1024 * 1024
-        for path in paths[:96]:
-            verify_cancel(stop)
-            try:
-                file = Path(path)
-                stat = file.stat()
-                if not file.is_file() or stat.st_size > min(remaining, 32 * 1024 * 1024):
-                    gaps += 1
-                    continue
-                remaining -= stat.st_size
-                hashes[sha256_file(file, stat.st_size)] = path
-            except (OSError, ValueError):
-                gaps += 1
+        hashes, skipped = inventory.hashes()
+        gaps += skipped
     findings = []
+    dictionary = {"process_name": names, "process_sha256": hashes, "listen_port": ports}
     for index, rule in enumerate(rules, 1):
         verify_cancel(stop)
         kind, value = rule["type"], rule["value"]
-        dictionary = {"process_name": names, "process_sha256": hashes, "listen_port": ports}
         lookup = int(value) if kind == "listen_port" else value.casefold()
         if lookup in dictionary[kind]:
             process = names[lookup] if kind == "process_name" else None
@@ -814,15 +858,7 @@ class ScanBatch:
         self.lock = threading.Lock()
 
     def run(self, publish):
-        inventory = None
-        inventory_lock = threading.Lock()
-
-        def shared_file_scope():
-            nonlocal inventory
-            with inventory_lock:
-                if inventory is None:
-                    inventory = file_scope(self.stop)
-                return inventory
+        inventory = _ScanInventory(self.stop)
 
         def worker(scanner):
             key = scanner.key
@@ -840,11 +876,12 @@ class ScanBatch:
                 if unmet:
                     result = Result("limited", unmet)
                 elif key in RUNNERS:
-                    result = RUNNERS[key](update, self.stop, self.tools)
+                    source = inventory if key in {"miner", "network"} else self.tools
+                    result = RUNNERS[key](update, self.stop, source)
                 elif key in self.advanced:
-                    result = scan_advanced(update, self.stop, self.tools, key, inventory=shared_file_scope)
+                    result = scan_advanced(update, self.stop, self.tools, key, inventory=inventory.files)
                 else:
-                    result = scan_pack(update, self.stop, self.packs[key])
+                    result = scan_pack(update, self.stop, self.packs[key], inventory=inventory)
             except Cancelled:
                 result = Result("cancelled", "Scan cancelled.")
             except TimeoutError:
