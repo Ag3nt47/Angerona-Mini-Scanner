@@ -674,7 +674,10 @@ class MiniWindow(QMainWindow):
         save.clicked.connect(dialog.accept)
         layout.addWidget(save)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            write_json(self.root / "scan-inputs.json", {key: field.text() for key, field in fields.items() if field.text()})
+            try:
+                write_json(self.root / "scan-inputs.json", {key: field.text() for key, field in fields.items() if field.text()})
+            except OSError:
+                self.tool_summary.setText("Could not save scan inputs. The previous selection is still in use.")
 
     def _restart_update(self):
         if self.scanning or self.updating or self.patch_panel.busy_install:
@@ -693,7 +696,9 @@ class MiniWindow(QMainWindow):
         try:
             write_json(self.root / "update-settings.json", {"automatic": bool(enabled)})
         except OSError:
-            pass
+            self._arm_auto_update()
+            self.tool_summary.setText("Could not save the update preference. This change applies to this session only.")
+            return
         self._arm_auto_update()
 
     def eventFilter(self, watched, event):

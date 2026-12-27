@@ -159,6 +159,8 @@ def scan(key, entry, root, update, stop):
                                                        "fixed": fixed, "ecosystem": ecosystem}))
                         if len(findings) >= 150:
                             return Result("review", "Showing the first 150 dependency advisories.", findings)
+            if status == 1 and not findings:
+                return Result("limited", "OSV-Scanner flagged the lockfile without returning a usable advisory.")
             return Result("review" if findings else "clear", f"{len(findings)} dependency advisories in the selected lockfile.", findings)
 
         update(20, None, "Matching exported Windows events against local rules")

@@ -652,7 +652,12 @@ def scan_startup(update, stop, tools):
                 before = len(findings)
                 try:
                     with winreg.OpenKey(hive, path) as key:
-                        for index in range(min(winreg.QueryInfoKey(key)[1], 500)):
+                        count = winreg.QueryInfoKey(key)[1]
+                        if count > 500:
+                            gaps += 1
+                            location["state"] = "truncated"
+                        for index in range(min(count, 500)):
+                            verify_cancel(stop)
                             name, value, _ = winreg.EnumValue(key, index)
                             checked += 1
                             location["entries"] += 1
@@ -1083,7 +1088,10 @@ def scan_advanced(update, stop, tools, key, *, inventory=None):
                                 stop, work=work, timeout=100, budget=333 * 1024 * 1024)
             if status not in {0, 1} or (status == 1 and not report.is_file()):
                 return Result("limited", "Gitleaks did not finish the bounded scan.")
-            for item in (read_json(report, MAX_REPORT) or [])[:200] if report.is_file() else []:
+            matches = read_json(report, MAX_REPORT) if report.is_file() else []
+            if not isinstance(matches, list):
+                return Result("limited", "Gitleaks did not return a complete matching report.")
+            for item in matches[:200]:
                 reported = str(item.get("File", ""))
                 path = by_name.get(reported) or by_name.get(str(Path(reported).resolve()))
                 if path is not None:
@@ -1092,6 +1100,8 @@ def scan_advanced(update, stop, tools, key, *, inventory=None):
                     findings.append(Finding(f"Credential indicator · {rule}",
                                             f"Gitleaks matched a credential rule at line {line}." if type(line) is int else
                                             "Gitleaks matched a credential rule.", path=str(path)))
+            if (status == 1 or matches) and not findings:
+                return Result("limited", "Gitleaks reported a match that could not be linked to the scanned files.")
         else:
             listing = work / "targets.txt"
             listing.write_text("\n".join(by_path) + "\n", encoding="utf-8")
@@ -1104,7 +1114,9 @@ def scan_advanced(update, stop, tools, key, *, inventory=None):
                                           "--timeout", "110", str(entry["rules"]), str(listing)],
                                          stop, work=work, timeout=125)
                 try:
-                    matches = json.loads(output.strip()).get("matches", [])
+                    matches = json.loads(output.strip()).get("matches")
+                    if not isinstance(matches, list):
+                        return Result("limited", "YARA-X did not return a complete matching report.")
                 except (ValueError, AttributeError):
                     return Result("limited", "YARA-X did not return a complete matching report.")
                 if status:
@@ -1115,6 +1127,8 @@ def scan_advanced(update, stop, tools, key, *, inventory=None):
                         findings.append(Finding(f"YARA rule matched · {rule}",
                                                 "Local file matched a YARA Forge core rule. Review the rule and file provenance.",
                                                 path=str(path), file=user_file(path) if len(findings) < 32 else None))
+                if matches and not findings:
+                    return Result("limited", "YARA-X reported matches that could not be linked to the scanned files.")
             else:
                 update(35, None, "Matching files against ClamAV malware definitions")
                 args = [str(binary), "--infected", "--no-summary", "--stdout", "--max-filesize=24M",
@@ -1131,6 +1145,8 @@ def scan_advanced(update, stop, tools, key, *, inventory=None):
                         findings.append(Finding(f"ClamAV detection · {reason[:140]}",
                                                 "Local file matched a ClamAV malware signature.",
                                                 path=str(path), file=user_file(path) if len(findings) < 32 else None))
+                if status == 1 and not findings:
+                    return Result("limited", "ClamAV reported a detection that could not be linked to the scanned files.")
     report = {"kind": "files", "files": len(files), "skipped": int(skipped), "matches": len(findings)}
     if findings:
         return Result("review", f"{len(findings)} match(es) in the local file scan"

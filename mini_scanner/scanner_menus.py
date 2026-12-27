@@ -294,11 +294,13 @@ def startup_menu(result, facts):
         headline, tone, summary = "Nothing unusual starts with this device", GOOD, "No script-based or broken startup entry was found."
     else:
         headline, tone, summary = "Startup entries were only partly checked", WARN, text_of(result.message)
-    states = {"checked": "", "missing": "Not present", "unreadable": "Could not be read", "truncated": "Only the first 1,500 entries were read"}
+    states = {"checked": "", "missing": "Not present", "unreadable": "Could not be read"}
     rows = []
     for location in rows_of(facts, "locations"):
         state, count, marked = location.get("state"), number(location, "entries") or 0, number(location, "flagged") or 0
         value = states.get(state) or plural(count, "entry", "entries") + (f" · {marked:,} to review" if marked else " · nothing flagged")
+        if state == "truncated":
+            value = f"Only the first {count:,} entries were read"
         rows.append(Row(text_of(location.get("path"), 260), value,
                         BAD if marked else WARN if state in {"unreadable", "truncated"} else NEUTRAL if state == "missing" else GOOD))
     sections = [Section("Places that start programs automatically", tuple(rows) or (
