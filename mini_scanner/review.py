@@ -1,6 +1,7 @@
 """Finding review and operator-confirmed response controls."""
 from __future__ import annotations
 
+from html import escape
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -12,7 +13,8 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, 
 from .interface import button, icon, label
 from .response import ask_local, patch_guidance, respond_file
 from .themeui import describe, tooltip_text
-from .scans import elevated, stop_miner
+from .scans import MINER_NAMES, Result, elevated, miner_name, stop_miner
+from .verification import record_action, scan_verification
 
 
 class ReviewDialog(QDialog):
@@ -80,15 +82,25 @@ class ReviewDialog(QDialog):
         return self.findings[index] if 0 <= index < len(self.findings) else None
 
     def _eligible(self, record, action):
-        if not record or elevated():
+        if not record or elevated() or self.owner.scanning:
             return False
         key, _, finding = record
         if not finding.actionable:
             return False
         if action in {"kill", "block"}:
             process = finding.process
-            return (key == "miner" and process is not None and bool(process.get("exe"))
-                    and (process["pid"], process["create_time"]) not in self.owner.responded_processes)
+            if (not process or not process.get("exe") or not process.get("create_time")
+                    or finding.pid != process.get("pid")
+                    or (finding.pid, process["create_time"]) in self.owner.responded_processes):
+                return False
+            if key == "miner":
+                return miner_name(process["exe"]) in MINER_NAMES
+            from .activity_checks import BOT_LABELS, RELAYS
+            permitted = {"botnet": BOT_LABELS, "behavior": MINER_NAMES, "bandwidth": RELAYS}
+            return (finding.tripwire and finding.file is not None
+                    and Path(process["exe"]) == finding.file.path
+                    and miner_name(process["exe"]) in permitted.get(key, ())
+                    and miner_name(process.get("name", "")) == miner_name(process["exe"]))
         return finding.file is not None and finding.file not in self.owner.responded_files
 
     def _refresh(self, _row=None):
@@ -108,15 +120,19 @@ class ReviewDialog(QDialog):
         for label_name, action in (("Kill process", "kill"), ("Isolate file", "isolate"),
                                    ("Delete file", "delete"), ("Block miner", "block")):
             self.buttons[label_name].setEnabled(self.pending is None and self._eligible(record, action))
+        self.buttons["Block miner"].setText("Block executable" if record and record[0] in {"botnet", "bandwidth"}
+                                            else "Block miner")
         for name in ("Suggest patch", "Ask AI"):
             self.buttons[name].setEnabled(bool(record) and self.pending is None)
         self.buttons["File tree"].setEnabled(bool(record and record[2].path))
         self.buttons["Kill / remove all…"].setEnabled(
-            self.pending is None and any(self._eligible(row, "kill") or self._eligible(row, "delete")
+            self.pending is None and any(row[0] not in {"botnet", "behavior", "bandwidth"} and
+                                         (self._eligible(row, "kill") or self._eligible(row, "delete"))
                                          for row in self.findings))
 
     def _confirm(self, title, message):
-        return QMessageBox.question(self, title, message, QMessageBox.StandardButton.Yes |
+        safe = "<p>" + escape(message).replace("\n", "<br>") + "</p>"
+        return QMessageBox.question(self, title, safe, QMessageBox.StandardButton.Yes |
                                     QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
     def _respond(self, action):
@@ -128,7 +144,12 @@ class ReviewDialog(QDialog):
                   else finding.path)
         prompts = {"kill": "Force-stop this process?", "isolate": "Move this file into local quarantine?",
                    "delete": "Permanently delete this file?", "block": "Stop the process and block its exact executable for this session?"}
-        if self._confirm("Confirm response", f"{prompts[action]}\n\n{target}"):
+        if record[0] in {"botnet", "bandwidth", "behavior"}:
+            if not self._confirm("Verify authorization", "This program may be legitimate. Have you confirmed "
+                                 f"that its use is unauthorized?\n\n{target}"):
+                return
+        if (self._confirm("Confirm response", f"{prompts[action]}\n\n{target}")
+                and self._eligible(record, action)):
             self._begin(lambda: self._execute(action, [record]), self._action_result, "Applying response…")
 
     def _bulk(self):
@@ -140,7 +161,7 @@ class ReviewDialog(QDialog):
                               ("delete", "Permanently delete eligible files")):
             eligible = {}
             for row in self.findings:
-                if self._eligible(row, action):
+                if self._eligible(row, action) and row[0] not in {"botnet", "behavior", "bandwidth"}:
                     item = row[2]
                     key = (item.pid, item.process["create_time"]) if action == "kill" else item.file.path
                     eligible[key] = row
@@ -156,6 +177,10 @@ class ReviewDialog(QDialog):
                 if len(records) > 12:
                     summary += f"\n… and {len(records) - 12} more"
                 if self._confirm(header, f"Apply this action to {len(records)} verified target(s)?\n\n{summary}"):
+                    if not all(self._eligible(record, operation) for record in records):
+                        self.status.setText("Eligibility changed. Review a fresh scan.")
+                        options.reject()
+                        return
                     options.accept()
                     self._begin(lambda: self._execute(operation, records), self._action_result, "Applying bulk response…")
 
@@ -173,34 +198,63 @@ class ReviewDialog(QDialog):
         import psutil
 
         completed, errors = [], []
-        for _, _, item in records:
+        receipt_failed = False
+        for key, _, item in records:
             try:
                 fingerprint = None
                 if action in {"kill", "block"}:
-                    if action == "block":
+                    from .response import user_file
+                    if key != "miner":
+                        if item.file is None or user_file(Path(item.process["exe"])) != item.file:
+                            raise ValueError("The executable changed. Run a new scan.")
+                        fingerprint = item.file.digest
+                    elif action == "block" or item.file:
+                        if miner_name(item.process["exe"]) not in MINER_NAMES:
+                            raise ValueError("This process no longer matches a known miner.")
                         fingerprint = sha256_file(Path(item.process["exe"]), MAX_FILE)
+                        if item.file and item.file.digest != fingerprint:
+                            raise ValueError("Executable fingerprint changed.")
                     stop_miner(item.process, expected_hash=fingerprint, force=action == "kill")
                     result = f"Stopped PID {item.pid}"
                 else:
                     result = respond_file(item.file, self.owner.root, delete=action == "delete")
+                try:
+                    record_action(self.owner.root, action, item, fingerprint=fingerprint)
+                except (OSError, ValueError, TypeError, RuntimeError):
+                    receipt_failed = True
+                    result += " · Verification record could not be saved"
                 completed.append((item, action, result, fingerprint))
             except (ValueError, OSError, psutil.Error) as exc:
                 errors.append(f"{item.title} · {str(exc)[:250]}")
-        return completed, errors
+        verification = None
+        if receipt_failed:
+            verification = Result("limited", "Could not save all response records. Run a fresh scan.",
+                                  report={"kind": "verification", "gaps": 1})
+        elif completed:
+            import threading
+            try:
+                verification = scan_verification(lambda *_: None, threading.Event(), self.owner.tools)
+            except (ValueError, RuntimeError, OSError, psutil.Error):
+                verification = Result("limited", "Verification could not run. Recheck before assuming removal.",
+                                      report={"kind": "verification", "gaps": 1})
+        return completed, errors, verification
 
     def _action_result(self, outcome):
-        completed, errors = outcome
+        completed, errors, verification = outcome
         for item, action, result, fingerprint in completed:
             if action in {"kill", "block"}:
                 self.owner.responded_processes.add((item.pid, item.process["create_time"]))
             else:
                 self.owner.responded_files.add(item.file)
-            if fingerprint:
+            if action == "block" and fingerprint:
                 self.owner.last_guard_checks.clear()
                 self.owner.guarded.add(fingerprint)
                 self.owner.guard_timer.start()
             self.owner._activity(result)
-        total = f"{len(completed)} response action(s) completed · {len(errors)} failed"
+        total = f"{len(completed)} response action(s) completed · {len(errors)} errors"
+        if verification is not None:
+            self.owner._verification_result(verification)
+            total += "\nVerification · " + verification.message
         self.status.setText(total)
         self.detail.setPlainText("\n".join([total, *(row[2] for row in completed), *errors]))
         self._refresh_buttons_only()

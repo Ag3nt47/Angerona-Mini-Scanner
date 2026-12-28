@@ -110,7 +110,7 @@ def needs(key, data_root, *, tools=None):
         firewall = any(Path(path).is_file() for path in ("/usr/sbin/ufw", "/usr/bin/firewall-cmd"))
         return [Need("ufw or firewalld", firewall, "Neither firewall manager is installed, so the firewall "
                      "state cannot be read.", blocks=False)]
-    if key in {"miner", "startup", "network"}:
+    if key in scans.BUNDLED:
         return []
     if key == "clam":
         from .advanced import locate_clam

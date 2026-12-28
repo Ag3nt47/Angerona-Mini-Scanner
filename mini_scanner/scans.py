@@ -61,7 +61,15 @@ BUILTINS = (
     Scanner("posture", "System Posture", "Host security controls", "lock"),
     Scanner("startup", "Startup Audit", "Persistence locations", "layers"),
     Scanner("network", "Network Exposure", "Local listening interfaces", "network"),
+    Scanner("botnet", "Botnet Guard", "Public TCP activity and indicators", "radar"),
+    Scanner("behavior", "Mining Behavior Guard", "Processor use and mining signals", "cpu"),
+    Scanner("scripts", "Script Guard", "Local scripts and web files", "shield"),
+    Scanner("persistence", "Persistence Audit", "Scheduled launches and services", "layers"),
+    Scanner("bandwidth", "Bandwidth Guard", "Transfer rates and relay programs", "network"),
+    Scanner("verification", "Remediation Verification", "Recheck recent responses", "lock"),
 )
+BUNDLED = frozenset(s.key for s in BUILTINS if s.key not in {"zero", "defender"})
+TRIPWIRE_KEYS = frozenset({"miner", "behavior", "botnet", "bandwidth", "scripts", "persistence", "verification"})
 
 
 @dataclass(frozen=True)
@@ -74,6 +82,7 @@ class Finding:
     pid: int | None = None
     file: FileIdentity | None = None
     patch: dict | None = None
+    tripwire: bool = False
 
 
 @dataclass
@@ -444,14 +453,22 @@ def process_data(stop):
 def scan_miners(update, stop, tools):
     update(0, None, "Reading process inventory")
     processes, unavailable = tools.processes() if isinstance(tools, _ScanInventory) else process_data(stop)
+    identities = {}
+    automatic = getattr(tools, "tripwire", False)
     findings = []
     for index, item in enumerate(processes, 1):
         verify_cancel(stop)
-        if any(miner_name(name) in MINER_NAMES for name in (item["name"], item["exe"] or "")):
+        path = item["exe"]
+        known = miner_name(path or "") in MINER_NAMES
+        if known or miner_name(item["name"]) in MINER_NAMES:
+            # A process label alone must never authorize an action on its host
+            # interpreter. Reuse each identity across instances in this scan.
+            if known and path not in identities and len(identities) < (3 if automatic else 32):
+                identities[path] = user_file(path, limit=16 * 1024 * 1024) if automatic else user_file(path)
             findings.append(Finding(f"Mining-related process · {item['name'][:100]}",
-                                    f"Executable or process name matches the known miner name inventory.",
-                                    item, path=item["exe"], pid=item["pid"],
-                                    file=user_file(item["exe"]) if item["exe"] and len(findings) < 32 else None))
+                                    "A known miner name matched. Check whether mining is authorized.",
+                                    item, path=path, pid=item["pid"], actionable=known, tripwire=known,
+                                    file=identities.get(path)))
         if index % 20 == 0 or index == len(processes):
             current = index * 100 // max(1, len(processes))
             update(30 + current * 69 // 100, current, "Matching known miner signatures")
@@ -472,7 +489,7 @@ def stop_miner(item, *, expected_hash=None, force=False):
             or process.username() != psutil.Process().username() or process.exe() != item.get("exe")
             or process.name() != item.get("name")):
         raise ValueError("The current process identity or owner did not match the scan.")
-    if expected_hash is None and not any(miner_name(n) in MINER_NAMES for n in (process.name(), process.exe())):
+    if expected_hash is None and miner_name(process.exe() or "") not in MINER_NAMES:
         raise ValueError("This process no longer matches a miner name.")
     if expected_hash and sha256_file(Path(process.exe()), 96 * 1024 * 1024) != expected_hash:
         raise ValueError("Executable fingerprint changed.")
@@ -634,7 +651,7 @@ def scan_startup(update, stop, tools):
                                 and not Path(item.path).exists())):
                         findings.append(Finding(f"Startup entry · {item.name[:120]}",
                                                 "Startup script or broken startup link. Review whether it is expected.",
-                                                path=item.path, file=user_file(item.path) if len(findings) < 32 else None))
+                                                path=item.path, actionable=False))
         except FileNotFoundError:
             location["state"] = "missing"
         except OSError:
@@ -766,7 +783,10 @@ def _process_hashes(stop, read_processes):
 class _ScanInventory:
     """One lazy snapshot per resource per run. Unrelated collectors run in parallel."""
 
-    def __init__(self, stop):
+    def __init__(self, stop, root=None, *, tripwire=False):
+        self.root = root
+        self.tripwire = tripwire
+
         def shared(collect, *args):
             lock = threading.Lock()
             snapshot = None
@@ -785,6 +805,14 @@ class _ScanInventory:
         self.processes = shared(process_data)
         self.listeners = shared(accessible_listeners)
         self.hashes = shared(_process_hashes, self.processes)
+
+        def sample(cancel):
+            from .activity_checks import sample_activity
+            from .intelligence import load
+
+            self.indicators = load(root.parent)
+            return sample_activity(cancel, self.processes, indicators=self.indicators.addresses)
+        self.activity = shared(sample)
 
 
 def scan_pack(update, stop, item, *, inventory=None):
@@ -828,13 +856,69 @@ def scan_pack(update, stop, item, *, inventory=None):
     return Result("clear", f"{len(rules)} local indicator rules evaluated.", report=report)
 
 
+def _activity_runner(update, stop, tools, key):
+    from . import activity_checks
+
+    if not isinstance(tools, _ScanInventory):
+        tools = _ScanInventory(stop, tools.root)
+    result = getattr(activity_checks, "scan_" + key)(update, stop, tools)
+    if key == "botnet":
+        result.report["sources"] = tools.indicators.sources
+        result.report["indicators"] = len(tools.indicators.addresses)
+        if not tools.indicators.addresses:
+            result.report["gaps"] += 1
+            if result.state == "clear":
+                result.state = "limited"
+            result.message += " · No current intelligence lists"
+    return result
+
+
+def scan_scripts(update, stop, tools):
+    from .file_checks import scan_scripts as inspect_scripts
+    return inspect_scripts(update, stop, tools)
+
+
+def scan_persistence(update, stop, tools):
+    from .file_checks import scan_persistence as inspect_launches
+    return inspect_launches(update, stop, tools)
+
+
+def scan_verification(update, stop, tools):
+    from .verification import scan_verification as recheck
+    return recheck(update, stop, tools)
+
+
+def no_actions(progress):
+    if progress.key != "verification" or not progress.result or progress.state != "limited":
+        return False
+    facts = progress.result.report
+    return facts.get("receipts") == 0 and facts.get("gaps") == 0
+
+
 RUNNERS = {"zero": scan_zero, "miner": scan_miners, "defender": scan_defender,
-           "posture": scan_posture, "startup": scan_startup, "network": scan_network}
+           "posture": scan_posture, "startup": scan_startup, "network": scan_network,
+           "verification": scan_verification, "persistence": scan_persistence, "scripts": scan_scripts,
+           "botnet": lambda u, s, t: _activity_runner(u, s, t, "botnet"),
+           "behavior": lambda u, s, t: _activity_runner(u, s, t, "behavior"),
+           "bandwidth": lambda u, s, t: _activity_runner(u, s, t, "bandwidth")}
 
 
 class ScanBatch:
-    def __init__(self, tools, stop):
+    def __init__(self, tools, stop, *, tripwire=False):
         self.tools, self.stop = tools, stop
+        self.tripwire = tripwire
+        if tripwire:
+            self.scanners = tuple(s for s in BUILTINS if s.key in TRIPWIRE_KEYS)
+            self.packs, self.advanced = {}, {}
+        else:
+            self._load_tools()
+        self.progress = {scanner.key: Progress(scanner.key, state="waiting" if scanner.available else "unavailable",
+                                             task="Ready to scan" if scanner.available else "Available on Windows")
+                         for scanner in self.scanners}
+        self.lock = threading.Lock()
+
+    def _load_tools(self):
+        tools = self.tools
         from .advanced import AdvancedTools, locate_clam
 
         self.packs = dict(tools.packs())
@@ -855,13 +939,9 @@ class ScanBatch:
                 self.advanced[key] = Scanner(key, title, detail, glyph)
         self.scanners = (*BUILTINS, *self.advanced.values(),
                          *(Scanner(key, item["name"], item["repo"], "box") for key, item in self.packs.items()))
-        self.progress = {scanner.key: Progress(scanner.key, state="waiting" if scanner.available else "unavailable",
-                                             task="Ready to scan" if scanner.available else "Available on Windows")
-                         for scanner in self.scanners}
-        self.lock = threading.Lock()
 
     def run(self, publish):
-        inventory = _ScanInventory(self.stop)
+        inventory = _ScanInventory(self.stop, self.tools.root, tripwire=self.tripwire)
 
         def worker(scanner):
             key = scanner.key
@@ -879,7 +959,7 @@ class ScanBatch:
                 if unmet:
                     result = Result("limited", unmet)
                 elif key in RUNNERS:
-                    source = inventory if key in {"miner", "network"} else self.tools
+                    source = inventory if key in TRIPWIRE_KEYS or key == "network" else self.tools
                     result = RUNNERS[key](update, self.stop, source)
                 elif key in self.advanced:
                     result = scan_advanced(update, self.stop, self.tools, key, inventory=inventory.files)
@@ -899,7 +979,7 @@ class ScanBatch:
                 publish(dict(self.progress))
 
         available = [scanner for scanner in self.scanners if scanner.available]
-        with ThreadPoolExecutor(max_workers=min(8, len(available))) as workers:
+        with ThreadPoolExecutor(max_workers=min(2 if self.tripwire else 8, max(1, len(available)))) as workers:
             list(workers.map(worker, available))
         return dict(self.progress)
 
@@ -909,7 +989,8 @@ def public_report(scanners, state, *, finished):
     return {"schema": 1, "finished": finished, "scanners": [
         {"id": scanner.key, "state": state[scanner.key].state, "overall": state[scanner.key].overall,
          "current": state[scanner.key].current,
-         "findings": sum(item.actionable for item in state[scanner.key].result.findings)
+         "findings": sum(item.actionable or scanner.key in TRIPWIRE_KEYS or scanner.key == "startup"
+                         for item in state[scanner.key].result.findings)
          if state[scanner.key].result else 0}
         for scanner in scanners
     ]}
@@ -952,6 +1033,9 @@ def load_review(root):
             if values := item.get("result"):
                 findings = []
                 for raw in values["findings"]:
+                    if scanner.key in TRIPWIRE_KEYS or scanner.key == "startup":
+                        # Serialized observations never confer new response authority.
+                        raw.update(actionable=False, file=None, process=None)
                     if info := raw.get("file"):
                         raw["file"] = FileIdentity(**dict(info, path=Path(info["path"])))
                     findings.append(Finding(**raw))

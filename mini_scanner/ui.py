@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog
                                QMainWindow, QMessageBox, QPlainTextEdit, QScrollArea,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import VERSION, requirements
+from . import VERSION, requirements, intelligence
 from .add_tool import AddToolDialog
 from .advanced import AdvancedTools, CURATED, TOOL_DETAILS, locate_clam
 from .app_updates import AppUpdates
@@ -31,7 +31,9 @@ from .patch_panel import PatchPanel
 from .project_scans import INPUT_LABELS, inputs, select_input
 from .review import ReviewDialog
 from .scanner_view import ScannerDialog
-from .scans import Cancelled, ScanBatch, command, describe_zero, load_review, process_data, public_report, stop_miner, store_review
+from .scans import (BUILTINS, BUNDLED, TRIPWIRE_KEYS, Cancelled, Progress, ScanBatch, command, describe_zero, load_review,
+                    no_actions, process_data, public_report, stop_miner, store_review)
+from .watch_panel import WatchPanel
 from .signal_bridge import SignalBridge, executable
 from .storage import ASSETS, cleanup_temporary, data_dir, read_json, sha256_file, write_json
 from .themeui import bind_hover, describe, install_hover_descriptions, tooltip_text
@@ -106,10 +108,12 @@ class ScanCard(QAbstractButton):
         fields = (progress.state, progress.overall, progress.current, progress.task)
         if fields == self._displayed:
             return
-        if self._displayed is None or progress.state != self._displayed[0]:
-            self.state.setText(STATE_NAMES[progress.state])
-            self.state.setStyleSheet(f"color: {STATE_COLORS[progress.state]}; font-weight: 700;")
-            describe(self.state, f"{self.scanner.name} status · {STATE_NAMES[progress.state]}.")
+        if self._displayed is None or progress.state != self._displayed[0] or progress.key == "verification":
+            title = "Idle" if no_actions(progress) else STATE_NAMES[progress.state]
+            tone = STATE_COLORS["waiting" if no_actions(progress) else progress.state]
+            self.state.setText(title)
+            self.state.setStyleSheet(f"color: {tone}; font-weight: 700;")
+            describe(self.state, f"{self.scanner.name} status · {title}.")
         self._displayed = fields
         self.percent.setText("—" if progress.state == "unavailable" else f"{progress.overall}%")
         self.track.set_value(progress.overall)
@@ -126,6 +130,7 @@ class MiniWindow(QMainWindow):
     update_event = Signal(object)
     update_done = Signal()
     guard_event = Signal(str)
+    definitions_event = Signal(str, str, int)
 
     def __init__(self, root):
         super().__init__()
@@ -172,7 +177,16 @@ class MiniWindow(QMainWindow):
         base.setSpacing(0)
         self.stack = QStackedWidget()
         base.addWidget(self._sidebar())
-        base.addWidget(self.stack, 1)
+        content = QVBoxLayout()
+        content.setSpacing(0)
+        self.watch = WatchPanel(self)
+        content.addWidget(self.watch)
+        self.definition_status = label("Definitions · Waiting for startup check", "MiniMeta", wrap=True)
+        self.definition_status.setContentsMargins(20, 6, 20, 0)
+        content.addWidget(self.definition_status)
+        self.definitions_event.connect(self._definition_update)
+        content.addWidget(self.stack, 1)
+        base.addLayout(content, 1)
         self._build_overview()
         self._build_tools()
         self._build_signal()
@@ -311,7 +325,7 @@ class MiniWindow(QMainWindow):
         details.addWidget(self.hero_eyebrow)
         self.hero_headline = label("Ready to scan", "HeroTitle", wrap=True)
         details.addWidget(self.hero_headline)
-        self.hero_detail = label("Check for spyware, mining processes, and unsafe host settings in parallel.", "MiniMuted", wrap=True)
+        self.hero_detail = label("Review mining, botnet and spyware indicators alongside local security settings.", "MiniMuted", wrap=True)
         self.hero_detail.setMaximumWidth(370)
         details.addWidget(self.hero_detail)
         details.addSpacing(7)
@@ -391,6 +405,14 @@ class MiniWindow(QMainWindow):
             self.widgets[scanner.key] = widget
 
     def _render(self, values):
+        if self.scanning:
+            # Report new matches immediately, even during a lengthy full scan.
+            # Only the completed run may count toward clearing a warning.
+            alerts = {key: row for key, row in values.items()
+                      if key in TRIPWIRE_KEYS and self.last.get(key) is not row
+                      and row.result and any(f.tripwire for f in row.result.findings)}
+            if alerts:
+                self.watch.observe(alerts)
         self.last = values
         self.review_button.setVisible(any(row.result and row.result.findings for row in values.values()))
         for key, progress in values.items():
@@ -438,7 +460,12 @@ class MiniWindow(QMainWindow):
         self.displayed_review = stamp
         saved = load_review(self.root)
         if saved:
-            self.batch.scanners, state, timestamp = saved
+            previous, state, timestamp = saved
+            # A 1.2.3 review must not hide newly available scanners.
+            missing = tuple(item for item in BUILTINS if item.key not in state)
+            if missing:
+                state.update({item.key: Progress(item.key, task="Not in saved scan") for item in missing})
+            self.batch.scanners = (*previous, *missing)
             self.started = True
             self._rebuild_cards()
             self._scan_complete((state, ""))
@@ -447,10 +474,13 @@ class MiniWindow(QMainWindow):
     def _start_scan(self):
         if self.scanning:
             return
+        if self.watch.cancel:
+            self.watch.cancel.set()
         self.stop.clear()
         self.batch = ScanBatch(self.tools, self.stop)
         self._rebuild_cards()
         self.scanning = self.started = True
+        self.watch._render()
         self.trace_seen.clear()
         self.trace.setPlainText("> Starting local scanners")
         self.go.setEnabled(False)
@@ -476,7 +506,14 @@ class MiniWindow(QMainWindow):
         if self.scanning:
             for key, progress in state.items():
                 self._trace_event(key, progress)
+        live_scan = self.scanning
         self.scanning = False
+        if live_scan:
+            if not error and not self.stop.is_set():
+                self.watch.observe(state)
+            else:
+                self.watch.warnings.interrupt()
+        self.watch._render()
         self.go.setEnabled(True)
         self.cancel.hide()
         self._render(state)
@@ -487,7 +524,8 @@ class MiniWindow(QMainWindow):
         self.last_line.setText("Last scan · " + datetime.now().strftime("%b %d, %H:%M"))
         relevant = [row for row in state.values() if row.state != "unavailable"]
         review = sum(row.state == "review" for row in relevant)
-        limited = sum(row.state in {"limited", "error", "cancelled"} for row in relevant)
+        limited = sum(not no_actions(row) and (row.state in {"limited", "error", "cancelled", "waiting"}
+                      or bool(row.result and row.result.report.get("gaps"))) for row in relevant)
         title = ("Scan stopped" if self.stop.is_set() else "Findings to review" if review
                  else "Scan finished with gaps" if limited or error else "Scan complete")
         self.hero_headline.setText(title)
@@ -495,6 +533,13 @@ class MiniWindow(QMainWindow):
                                   if review or limited else "The available checks have returned a result.")
                                  + (" · Could not save the local summary." if error else ""))
         self._activity(title)
+
+    def _verification_result(self, result):
+        progress = Progress("verification", result.state, 100, 100, result.message, result)
+        self.watch.observe({"verification": progress})
+        if not self.scanning and "verification" in self.widgets:
+            self._render(dict(self.last, verification=progress))
+        self._activity("Verification · " + result.message)
 
     def _details(self, key=None):
         if key:
@@ -547,7 +592,7 @@ class MiniWindow(QMainWindow):
                     fingerprint = sha256_file(Path(path), size)
                     if fingerprint in fingerprints and not self.guard_stop.is_set():
                         stop_miner(item, expected_hash=fingerprint)
-                        self.guard_event.emit(f"Blocked a restarted miner · PID {item['pid']}")
+                        self.guard_event.emit(f"Blocked a restarted executable · PID {item['pid']}")
                     visible.add(identity)
                 except (OSError, ValueError, psutil.Error):
                     continue
@@ -593,7 +638,6 @@ class MiniWindow(QMainWindow):
         toolbar.addWidget(self.release)
         cleanup = button("Clean temporary files")
         cleanup.clicked.connect(self._clean_storage)
-        toolbar.addWidget(cleanup)
         toolbar.addStretch()
         layout.addLayout(toolbar)
         options = QHBoxLayout()
@@ -601,6 +645,7 @@ class MiniWindow(QMainWindow):
         describe(sources, "Choose a dependency lockfile for OSV-Scanner or an exported Windows log for Hayabusa.")
         sources.clicked.connect(self._scan_inputs)
         options.addWidget(sources)
+        options.addWidget(cleanup)
         self.restart_button = button("Restart to update", "update")
         describe(self.restart_button, "Close Mini Scanner, install the verified GitHub update and reopen.")
         self.restart_button.clicked.connect(self._restart_update)
@@ -611,9 +656,16 @@ class MiniWindow(QMainWindow):
                  "Off: the update installs when you close Mini Scanner.")
         self.auto_install.setChecked(self._automatic_updates())
         self.auto_install.toggled.connect(self._set_automatic_updates)
-        options.addWidget(self.auto_install)
         options.addStretch()
         layout.addLayout(options)
+        layout.addWidget(self.auto_install)
+        self.definition_history = QPlainTextEdit()
+        self.definition_history.setReadOnly(True)
+        self.definition_history.setAccessibleName("Definition update notifications")
+        self.definition_history.document().setMaximumBlockCount(48)
+        self.definition_history.setMaximumHeight(102)
+        self.definition_history.setPlaceholderText("Botnet definition updates will appear here.")
+        layout.addWidget(self.definition_history)
         self.tool_list = QListWidget()
         self.tool_list.setMouseTracking(True)
         describe(self.tool_list, "Click a tool anywhere in its row to open release and installation details.")
@@ -718,7 +770,7 @@ class MiniWindow(QMainWindow):
             self.auto_deadline = None
 
     def _auto_update_busy(self):
-        return bool(self.scanning or self.updating or self.patch_panel.busy_install
+        return bool(self.scanning or self.watch.pending or self.updating or self.patch_panel.busy_install
                     or QApplication.activeModalWidget() or QApplication.activePopupWidget()
                     or self.compose.toPlainText().strip())
 
@@ -759,6 +811,7 @@ class MiniWindow(QMainWindow):
     def _clean_storage(self):
         count, failures = cleanup_temporary(self.root)
         self.log_entries.clear()
+        self.definition_history.clear()
         if not self.scanning:
             self.trace_seen.clear()
             self.trace.clear()
@@ -799,10 +852,59 @@ class MiniWindow(QMainWindow):
 
         self.workers.submit(work)
 
+    def _definition_notice(self, text):
+        self.definition_history.appendPlainText(datetime.now().strftime("%H:%M:%S  ") + text)
+        self._activity(text)
+
+    def _definition_update(self, key, stage, count):
+        if key == "summary":
+            text = f"{count:,} active · {stage}"
+            self._definition_notice(text)
+            self.definition_status.setText("Definitions · " + text)
+            return
+        name = intelligence.SOURCES[key][0]
+        message = {
+            "retrieving": "Retrieving indicator list…",
+            "validating": f"Validating {count:,} indicators…",
+            "updating": f"Updating definitions · {count:,} new",
+            "installing": f"Installing {count:,} indicators…",
+            "installed": f"Installed · {count:,} active",
+            "unchanged": f"Up to date · {count:,} active",
+            "failed": "Could not update indicator list",
+            "expired": "Rejected list outside the allowed date range",
+        }[stage]
+        text = f"{name} · {message}"
+        self._definition_notice(text)
+        self.definition_status.setText("Definitions · " + text)
+
+    def _update_definitions(self):
+        rejected = set()
+
+        def notify(key, stage, count):
+            if stage == "expired":
+                rejected.add(key)
+            self.definitions_event.emit(key, stage, count)
+
+        refreshed = intelligence.refresh(self.root, self.update_stop, notify)
+        if self.update_stop.is_set():
+            return
+        data = intelligence.load(self.root)
+        labels = []
+        for key, status in data.sources.items():
+            source = intelligence.SOURCES[key][0]
+            if type(status) is int:
+                labels.append(source + (" current" if key in refreshed else " cached"))
+            elif key in rejected:
+                labels.append(f"{source} outdated")
+            else:
+                labels.append(f"{source} {status}")
+        self.definitions_event.emit("summary", " · ".join(labels), len(data.addresses))
+
     def _all_updates(self):
         jobs = [(ZERO_REPO, False), *((item["repo"], False) for _, item in self.tools.packs())]
         with ThreadPoolExecutor(max_workers=min(len(jobs) + 3, 6)) as pool:
-            checks = [pool.submit(self._check_one, repo, add) for repo, add in jobs]
+            checks = [pool.submit(self._update_definitions)]
+            checks += [pool.submit(self._check_one, repo, add) for repo, add in jobs]
             checks += [pool.submit(self._check_advanced, key) for key in CURATED if self.advanced.get(key)]
             checks.append(pool.submit(self._check_app))
             for outcome in checks:
@@ -854,6 +956,11 @@ class MiniWindow(QMainWindow):
 
     def _update_result(self, item):
         self.updates[item.key] = item
+        if item.key == "clam" and item.state in {"installing", "installed", "failed"}:
+            stage = {"installing": "Retrieving and verifying signatures…",
+                     "installed": "Signature database installed",
+                     "failed": "Could not install signatures"}[item.state]
+            self._definition_notice("ClamAV · " + stage)
         if item.state == "found":
             self._activity(f"{item.name} · {item.message}")
         if item.state == "ready" and item.key == "app":
@@ -865,7 +972,7 @@ class MiniWindow(QMainWindow):
         if item.state == "downloading" and item.key in self.tool_metadata:
             # Keep the selection and installed-tool inventory while bytes arrive.
             for index, key in enumerate(self.tool_keys):
-                if key == item.key or (item.key == "app" and key in {"miner", "posture", "startup", "network"}):
+                if key == item.key or (item.key == "app" and key in BUNDLED):
                     self._set_tool_row(index, self.tool_metadata[key][0], "")
             self._tool_selected(self.tool_list.currentRow())
         else:
@@ -887,10 +994,7 @@ class MiniWindow(QMainWindow):
         rows = {
             "zero": ("Zero Breach", "GitHub-managed engine"),
             "app": ("Mini Scanner", f"Companion release · {VERSION}"),
-            "miner": ("Crypto Miner Guard", "Bundled with Mini Scanner"),
-            "posture": ("System Posture", "Bundled with Mini Scanner"),
-            "startup": ("Startup Audit", "Bundled with Mini Scanner"),
-            "network": ("Network Exposure", "Bundled with Mini Scanner"),
+            **{item.key: (item.name, "Bundled with Mini Scanner") for item in BUILTINS if item.key in BUNDLED},
             "defender": ("Microsoft Defender", "Updated by Windows Security"),
             **{key: (name, "Installed · " + ", ".join(entry["versions"]))
                for key, (name, _) in CURATED.items() if (entry := self.advanced.get(key)) is not None},
@@ -911,7 +1015,7 @@ class MiniWindow(QMainWindow):
     def _set_tool_row(self, index, name, detail):
         key = self.tool_keys[index]
         item = self.updates.get(key)
-        if key in {"miner", "posture", "startup", "network"} and "app" in self.updates:
+        if key in BUNDLED and "app" in self.updates:
             item = self.updates["app"]
         if item:
             detail = item.message
@@ -968,7 +1072,7 @@ class MiniWindow(QMainWindow):
     def _tool_selected(self, index):
         key = self.tool_keys[index] if hasattr(self, "tool_keys") and 0 <= index < len(self.tool_keys) else ""
         item = self.updates.get(key)
-        if key in {"miner", "posture", "startup", "network"}:
+        if key in BUNDLED:
             item = self.updates.get("app")
         self.release.setEnabled(bool(item and item.link))
         self.remove.setEnabled(not self.updating and (
@@ -979,7 +1083,7 @@ class MiniWindow(QMainWindow):
         if not 0 <= index < len(self.tool_keys):
             return
         key = self.tool_keys[index]
-        item = self.updates.get("app" if key in {"miner", "posture", "startup", "network"} else key)
+        item = self.updates.get("app" if key in BUNDLED else key)
         if item and item.link:
             QDesktopServices.openUrl(QUrl(item.link))
 
@@ -1106,6 +1210,7 @@ class MiniWindow(QMainWindow):
         self.patch_panel.stop.set()
         self.update_stop.set()
         self.guard_stop.set()
+        self.watch.shutdown()
         self.guard_timer.stop()
         self.bridge.disconnect()
         try:

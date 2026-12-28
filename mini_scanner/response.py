@@ -27,21 +27,26 @@ class FileIdentity:
     digest: str
 
 
-def user_file(path):
-    """Admit only concrete regular files in selected user-controlled locations."""
-    path = Path(path)
-    home = Path.home().resolve()
+def user_file_roots(home: Path):
     roots = [home / name for name in ("Downloads", "Desktop", "Library/LaunchAgents",
                                       ".config/autostart", ".config/systemd/user")]
     if sys.platform == "win32":
         roots.append(home / "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup")
+    return tuple(roots)
+
+
+def user_file(path, *, limit=MAX_FILE):
+    """Admit only concrete regular files in selected user-controlled locations."""
+    path = Path(path)
+    home = Path.home().resolve()
+    roots = user_file_roots(home)
     try:
         if not path.is_absolute() or path.resolve(strict=True) != path:
             return None
         if not any(path.is_relative_to(root) for root in roots):
             return None
         info = path.stat(follow_symlinks=False)
-        if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE or info.st_nlink != 1
+        if (not stat.S_ISREG(info.st_mode) or info.st_size > min(limit, MAX_FILE) or info.st_nlink != 1
                 or (os.name == "nt" and getattr(info, "st_file_attributes", 0) & 1024)
                 or (hasattr(os, "getuid") and info.st_uid != os.getuid())):
             return None
@@ -113,6 +118,12 @@ def respond_file(identity, root, *, delete):
 
 
 GUIDANCE = {
+    "behavior": "Confirm whether mining was intentional. Check the application publisher. Quarantine a confirmed unwanted file, then recheck the process and its launch entries.",
+    "botnet": "Check the application publisher and whether the connection was expected. Shared addresses can have unrelated users. Use an updated antivirus scan before removal.",
+    "bandwidth": "Check whether you enrolled in bandwidth sharing. If unexpected, uninstall the client through the operating system and review its startup settings.",
+    "scripts": "Verify the file with its owner or publisher without running it. Isolate a confirmed unwanted script, then recheck the original location.",
+    "persistence": "Review the named launch item with your operating system’s startup tools. Confirm the publisher before changing an entry or removing its program.",
+    "verification": "Run a fresh scan if a target returns. Review its startup source and confirm its identity before responding again.",
     "zero": "Install current OS and browser security updates through their built-in update screens. Compare the indicator with the cited upstream report and check which collectors were available.",
     "miner": "Review how the process starts. Update the OS and security software, then remove any unauthorized launch entry through the host’s startup settings. If the miner came from another app, update or remove that app using its official source.",
     "defender": "Open Windows Security to review Protection history and check for protection updates. Apply Windows Update security fixes for any affected component.",

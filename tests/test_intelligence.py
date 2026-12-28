@@ -162,7 +162,7 @@ class Indicators(unittest.TestCase):
         self.assertNotIn(FIRST, repr(progress))
 
     def test_progress_distinguishes_install_from_confirmed_unchanged_list(self):
-        cache = self.cache("et", checked=NOW - feeds.REFRESH_AGE - 1)
+        cache = self.cache("et", published=NOW - feeds.REFRESH_AGE - 3600, checked=NOW - feeds.REFRESH_AGE - 1)
         self.opener.open.side_effect = [Response("feodo", FEODO), Response("et", ET)]
         events = []
         updated = feeds.refresh(self.root, self.stop, lambda *event: events.append(event))
