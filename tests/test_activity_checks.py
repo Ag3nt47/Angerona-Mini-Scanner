@@ -290,3 +290,61 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(len(result.findings), 100)
         self.assertTrue(result.findings[0].tripwire)
         self.assertFalse(result.findings[0].actionable)
+
+    def test_truncated_table_cannot_make_existing_connections_appear_new(self):
+        # Both tables contain identical contacts in a different order. The
+        # first 32 entries hide some peers in only one of the two snapshots.
+        mine = [(self.pid, f"11.0.0.{n}", 443) for n in range(1, 33)]
+        others = [(self.pid + 1, f"11.0.1.{n}", 80) for n in range(1, 25)]
+        self.connections.side_effect = [mine[:8] + others + mine[8:], mine + others]
+        with patch.object(checks, "MAX_CONNECTIONS", 32):
+            tools = self._sample({"11.0.0.31"})
+        result = checks.scan_botnet(progress, self.stop, tools)
+        self.assertEqual(result.report["broad_peers"], 0)
+        self.assertEqual(result.report["feed_matches"], 1)
+        self.assertEqual(result.report["matches"], 1)
+        self.assertGreater(result.report["gaps"], 0)
+        self.assertFalse(checks.scan_bandwidth(progress, self.stop, tools).findings)
+
+    def test_review_only_feed_matches_do_not_spend_file_identity_budget(self):
+        self._local_exe("mirai")
+        rows = [checks._Observation(dict(self.item), broad=True, public=45) for _ in range(8)]
+        sample = checks._Sample(rows=rows, feed_pids={1, 2, 3, 4, 5})
+        with patch.object(checks, "_identity", wraps=checks._identity) as read:
+            result = checks.scan_botnet(progress, self.stop, SimpleNamespace(activity=lambda: sample))
+        self.assertEqual(read.call_count, checks.MAX_IDENTITIES)
+        self.assertEqual(sum(item.actionable for item in result.findings), checks.MAX_IDENTITIES)
+        self.assertTrue(all(item.process is None for item in result.findings if item.pid != self.pid))
+
+    def test_command_budget_prioritizes_recognized_miner_even_during_idle_interval(self):
+        self._local_exe("xmrig.exe")
+        self.process.cpu_times.side_effect = lambda: SimpleNamespace(user=0.2, system=0)
+        self.process.cmdline.return_value = ["program", "--url=stratum+tcp://PRIVATE"]
+        other = dict(self.item, pid=self.pid + 1, exe=None, name="browser")
+        self.processes.return_value = ([other, self.item], 0)
+        self.connections.return_value = [(other["pid"], "11.0.0.1", 443)]
+        with patch.object(checks, "MAX_ARGUMENT_READS", 1):
+            result = checks.scan_behavior(progress, self.stop, self._sample())
+        self.assertEqual(result.report["busy_cpu"], 0)
+        self.assertEqual(result.report["gaps"], 1)
+        self.assertEqual(result.findings[0].pid, self.pid)
+        self.assertIn("NVIDIA telemetry unavailable", result.message)
+        self.assertNotIn("PRIVATE", str(result))
+        self.process.cmdline.assert_called_once()
+
+    def test_gpu_context_outside_the_process_inventory_is_partial(self):
+        self.nvidia.return_value = self.home / "nvidia-smi"
+        self.command.side_effect = [(0, "96\n"), (0, "19252\n")]
+        result = checks.scan_behavior(progress, self.stop, self._sample())
+        self.assertEqual(result.report["gpu_state"], "partial")
+        self.assertEqual(result.report["gpu_processes"], 0)
+        self.assertEqual(result.state, "limited")
+        self.assertFalse(result.findings)
+
+    def test_missing_owners_cannot_turn_into_false_fan_out(self):
+        current = [(self.pid, f"11.0.0.{n}", 443) for n in range(1, 33)]
+        earlier = current[:8] + [(None, ip, port) for _, ip, port in current[8:]]
+        self.connections.side_effect = [earlier, current]
+        result = checks.scan_botnet(progress, self.stop, self._sample())
+        self.assertFalse(result.findings)
+        self.assertEqual(result.state, "limited")

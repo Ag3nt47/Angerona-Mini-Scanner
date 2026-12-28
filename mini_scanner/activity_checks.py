@@ -1,7 +1,7 @@
 """Three passive, short-window checks sharing a single scan-local sample.
 
-Only counters and fixed evidence labels leave the sampler. No packet contents,
-remote addresses or command lines are retained. A name or resource spike alone
+The sampler retains process identities, counters and fixed evidence labels.
+No packet contents, peer addresses or command lines are retained. A name or resource spike alone
 cannot grant a response action or fire the optional tripwire.
 """
 from __future__ import annotations
@@ -138,16 +138,18 @@ def _connected(stop):
 def _peers(stop, pids, sample, indicators):
     peers = defaultdict(set)
     missing = False
+    # A truncated first table cannot prove that a peer in the second table is new.
+    comparable = True
     try:
         for index, (pid, host, port) in enumerate(_connected(stop)):
             scans.verify_cancel(stop)
             if index >= MAX_CONNECTIONS:
-                missing = True
+                comparable = False
                 break
             try:
                 address = ip_address(host.split("%")[0])
             except ValueError:
-                missing = True
+                comparable = False
                 continue
             address = getattr(address, "ipv4_mapped", None) or address
             if not address.is_global or address.is_multicast:
@@ -158,10 +160,12 @@ def _peers(stop, pids, sample, indicators):
                 peers[pid].add((address, port))
             else:
                 missing = True
+                if not pid:
+                    comparable = False
     except READ_ERRORS:
-        missing = True
-    sample.network_gaps += int(missing)
-    return peers
+        comparable = False
+    sample.network_gaps += int(missing or not comparable)
+    return peers, comparable
 
 
 def _measure(stop, running):
@@ -242,7 +246,7 @@ def sample_activity(stop, processes, *, indicators=None):
     # Some operating systems silently omit other users' sockets.
     if sys.platform != "win32" and not scans.elevated():
         sample.network_gaps += 1
-    left = _peers(stop, running, sample, indicators)
+    left, left_complete = _peers(stop, running, sample, indicators)
     start = time.monotonic()
     cpu, net = _measure(stop, running)
     counters = [net]
@@ -265,22 +269,30 @@ def sample_activity(stop, processes, *, indicators=None):
     sample.cpu_gaps = len(unreadable)
     sample.seconds = round(time.monotonic() - start, 2)
     _throughput(counters, sample)
-    right = _peers(stop, running, sample, indicators)
+    right, right_complete = _peers(stop, running, sample, indicators)
     argument_reads = 0
     try:
         operator = psutil.Process().username()
     except READ_ERRORS:
         operator = None
-    for pid, process in running.items():
+
+    # Spend the bounded command-line budget on the best evidence first. A
+    # large browser session must not crowd out busy or recognized programs.
+    def priority(pid):
+        return (_name(records[pid]) not in scans.MINER_NAMES, pid not in busy and pid not in gpu_pids)
+
+    for pid in sorted(running, key=priority):
         scans.verify_cancel(stop)
+        process = running[pid]
         item = records[pid]
         row = _Observation(item, pid in busy, pid in gpu_pids)
         first, last = left.get(pid, set()), right.get(pid, set())
         row.public = len(first | last)
         row.repeated = bool(first and last)
         # Short-window fan-out is a lead, including for software such as P2P clients.
-        new_by_port = Counter(port for _, port in last - first)
-        row.broad = len(first) >= 8 and max(new_by_port.values(), default=0) >= 24
+        if left_complete and right_complete and len(first) >= 8 and len(last) >= 24:
+            new_by_port = Counter(port for _, port in last - first)
+            row.broad = max(new_by_port.values(), default=0) >= 24
         if row.cpu_busy or row.gpu_compute or row.public or _name(item) in scans.MINER_NAMES:
             if not operator or item["username"] != operator or argument_reads >= MAX_ARGUMENT_READS:
                 sample.cpu_gaps += 1
@@ -305,6 +317,8 @@ def sample_activity(stop, processes, *, indicators=None):
             sample.gaps += 1
     verified = {row.item["pid"] for row in sample.rows}
     sample.feed_pids = {pid if pid in verified else None for pid in sample.feed_pids}
+    if gpu_pids - verified:
+        sample.gpu_state = "partial"
     if not sample.rows:
         sample.gaps += 1
     return sample
@@ -316,7 +330,7 @@ def _identity(item):
         path = Path(item.get("exe") or "")
         pid = item["pid"]
         if (pid <= 1 or pid in (os.getpid(), os.getppid()) or scans.elevated()
-                or not path.is_absolute() or ".." in path.parts
+                or not item.get("username") or not path.is_absolute() or ".." in path.parts
                 or not any(path.is_relative_to(root) for root in user_file_roots(Path.home().resolve()))
                 or path.name.casefold() != item["name"].casefold()):
             return None
@@ -344,13 +358,25 @@ def _activity(update, stop, tools):
     return sample
 
 
-def _add(findings, row, title, detail, strong=False, dedicated=False):
+def _identity_budget():
+    """Limit actual attempts per guard. Review-only observations spend nothing."""
+    remaining = MAX_IDENTITIES
+
+    def admit(item):
+        nonlocal remaining
+        if remaining:
+            remaining -= 1
+            return _identity(item)
+        return None
+
+    return admit
+
+
+def _add(findings, row, title, detail, *, strong=False, admit=None):
     # Never offer to kill a script host or remove an interpreter. Even a feed
     # match lacks evidence of which program initiated or intended the contact.
     item = row.item
-    identity = None
-    if strong and dedicated and len(findings) < MAX_IDENTITIES:
-        identity = _identity(item)
+    identity = admit(item) if strong and admit else None
     findings.append(scans.Finding(f"{title} · PID {item['pid']}", detail,
                                   pid=item["pid"], path=item.get("exe"),
                                   process=item if identity else None, file=identity,
@@ -379,29 +405,34 @@ def _result(kind, sample, findings, gaps, **fields):
 def scan_behavior(update, stop, tools):
     sample = _activity(update, stop, tools)
     findings = []
+    admit = _identity_budget()
     for row in sample.rows:
         scans.verify_cancel(stop)
         known = _name(row.item) in scans.MINER_NAMES
         # GPU-wide utilization is deliberately not attributed to individual PIDs.
-        if not ((row.cpu_busy or row.gpu_compute) and (known or row.pool)
-                or row.pool and row.mining_options):
+        strong = (row.pool and (known or row.mining_options)) or (known and row.mining_options)
+        if not strong and not ((row.cpu_busy or row.gpu_compute) and (known or row.pool)):
             continue
         evidence = [label for value, label in (
             (known, "Recognized miner name"), (row.cpu_busy, "CPU busy in both intervals"),
             (row.gpu_compute, "NVIDIA compute context"), (row.pool, "mining pool protocol"),
             (row.mining_options, "mining options")) if value]
-        strong = (row.pool and (known or row.mining_options)) or (known and row.mining_options)
         _add(findings, row, "Possible mining activity",
-             ", ".join(evidence) + ". Check whether mining is authorized.", strong, known)
-    return _result("behavior", sample, findings,
-                   sample.gaps + sample.cpu_gaps + int(sample.gpu_state == "partial"),
-                   busy_cpu=sum(row.cpu_busy for row in sample.rows), gpu_state=sample.gpu_state,
-                   gpu_percent=sample.gpu_percent, gpu_processes=sum(row.gpu_compute for row in sample.rows))
+             ", ".join(evidence) + ". Check whether mining is authorized.",
+             strong=strong, admit=admit if known else None)
+    result = _result(
+        "behavior", sample, findings, sample.gaps + sample.cpu_gaps + int(sample.gpu_state == "partial"),
+        busy_cpu=sum(row.cpu_busy for row in sample.rows), gpu_state=sample.gpu_state,
+        gpu_percent=sample.gpu_percent, gpu_processes=sum(row.gpu_compute for row in sample.rows))
+    if sample.gpu_state != "sampled":
+        result.message += f" · NVIDIA telemetry {sample.gpu_state}"
+    return result
 
 
 def scan_botnet(update, stop, tools):
     sample = _activity(update, stop, tools)
     findings = []
+    admit = _identity_budget()
     for pid in sorted(sample.feed_pids, key=lambda value: value or -1):
         scans.verify_cancel(stop)
         label = f"PID {pid}" if pid else "owner unavailable"
@@ -421,7 +452,7 @@ def scan_botnet(update, stop, tools):
             _add(findings, row, "Review public TCP activity",
                  ", ".join(reason) + f". Observed {row.public} public endpoints. "
                  "Legitimate network clients can have similar patterns.",
-                 known and row.broad, known)
+                 strong=known and row.broad, admit=admit if known else None)
     return _result("botnet", sample, findings, sample.gaps + sample.network_gaps,
                    feed_matches=len(sample.feed_pids), public_connections=sum(row.public for row in sample.rows),
                    public_processes=sum(bool(row.public) for row in sample.rows),
@@ -431,6 +462,7 @@ def scan_botnet(update, stop, tools):
 def scan_bandwidth(update, stop, tools):
     sample = _activity(update, stop, tools)
     findings = []
+    admit = _identity_budget()
     for row in sample.rows:
         scans.verify_cancel(stop)
         relay = _name(row.item) in RELAYS
@@ -438,7 +470,7 @@ def scan_bandwidth(update, stop, tools):
             _add(findings, row, "Bandwidth sharing application",
                  "Recognized relay program with public TCP activity. Confirm you opted in. "
                  "Device throughput cannot establish how much data this program transferred.",
-                 row.repeated, True)
+                 strong=row.repeated, admit=admit)
         elif row.broad and sample.steady_upload:
             _add(findings, row, "Review network usage",
                  "Many new public peers coincided with sustained device uploads. "
