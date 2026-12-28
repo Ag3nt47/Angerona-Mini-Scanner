@@ -339,6 +339,156 @@ def network_menu(result, facts):
     return headline, tone, summary, tuple(sections)
 
 
+# -- Activity, file and response review --------------------------------------
+
+# These reports can be copied to the clipboard. Render only known counters,
+# statuses and app-authored descriptions. Keep raw evidence in local review.
+_GUARD_SCOPE = {
+    "botnet": ("Botnet indicators", "Processes checked",
+               "The sample covers visible public TCP peers. Address contact alone cannot establish infection. "
+               "Shared hosting and legitimate clients can produce similar activity."),
+    "behavior": ("Mining signals", "Processes checked",
+                 "CPU activity and NVIDIA compute contexts are sampled briefly. Device GPU use cannot be "
+                 "attributed to one process. Heavy processing alone does not establish mining."),
+    "scripts": ("Script review", "Files checked",
+                "Static checks cover selected scripts and web files in Downloads and Desktop. "
+                "The scanner reads file contents without running the scripts. Size and entry limits apply."),
+    "persistence": ("Automatic launches", "Launch definitions checked",
+                    "Selected tasks, launch agents, services and startup scripts depend on your platform "
+                    "and permissions. Check the expected publisher before changing any launch entry."),
+    "bandwidth": ("Traffic sample", "Processes checked",
+                  "Transfer rates cover the entire device. A program’s share cannot be inferred from them. "
+                  "Confirm whether you authorized a relay or file-sharing application."),
+    "verification": ("Recent responses", "Targets checked",
+                     "Checks up to 32 recorded targets at their original locations. Process checks cover "
+                     "visible programs under this account. Run a fresh scan before taking further action."),
+}
+
+
+def _count_row(label, value, *, suffix="", warn=False):
+    if type(value) is not int or not 0 <= value < 2 ** 63:
+        return Row(label, "Unavailable", WARN)
+    return Row(label, f"{value:,}{suffix}", WARN if warn else NEUTRAL)
+
+
+def _guard_details(key, facts):
+    def count(label, name, suffix=""):
+        return _count_row(label, facts.get(name), suffix=suffix)
+
+    rows = []
+    if key in {"behavior", "botnet", "bandwidth"}:
+        seconds = facts.get("seconds")
+        if type(seconds) in (float, int) and 0 < seconds < 86400:
+            rows.append(Row("Sample duration", f"{seconds:.2f} s"))
+        else:
+            rows.append(Row("Sample duration", "Unavailable", WARN))
+    if key == "botnet":
+        sources = facts.get("sources")
+        sources = sources if isinstance(sources, dict) else {}
+        rows.extend((count("Public TCP endpoints across processes", "public_connections"),
+                     count("Processes with public TCP activity", "public_processes"),
+                     count("Processes contacting many new peers", "broad_peers"),
+                     count("Address matches grouped by process", "feed_matches")))
+        total = number(facts, "indicators")
+        rows.append(_count_row("Distinct addresses in current lists", total, warn=not total))
+        for source, label in (("feodo", "Feodo Tracker"), ("et", "Emerging Threats")):
+            value = sources.get(source)
+            if value == "expired":
+                rows.append(Row(label, "Expired", WARN))
+            else:
+                rows.append(_count_row(label, value, suffix=" addresses", warn=value == 0))
+    elif key == "behavior":
+        rows.append(count("Processes busy in both CPU intervals", "busy_cpu"))
+        gpu = facts.get("gpu_state")
+        status = "Sampled" if gpu == "sampled" else "Partial" if gpu == "partial" else "Unavailable"
+        rows.append(Row("NVIDIA visibility", status, NEUTRAL if gpu == "sampled" else WARN))
+        if gpu in ("sampled", "partial"):
+            percent = number(facts, "gpu_percent")
+            rows.append(_count_row("Highest reported GPU use", percent if percent is not None and percent <= 100 else None,
+                                   suffix="%"))
+            if gpu == "sampled" or number(facts, "gpu_processes"):
+                rows.append(count("Processes with a compute context", "gpu_processes"))
+    elif key == "bandwidth":
+        rows.extend((count("Device upload", "sent_bps", " B/s"),
+                     count("Device download", "received_bps", " B/s"),
+                     count("Recognized relay processes", "proxy_processes")))
+        value = facts.get("steady_upload")
+        if type(value) is bool and number(facts, "sent_bps") is not None:
+            rows.append(Row("Sustained device upload", "Observed" if value else "Below threshold"))
+        else:
+            rows.append(Row("Sustained device upload", "Unavailable", WARN))
+    elif key in ("scripts", "persistence"):
+        if key == "persistence":
+            locations = number(facts, "locations")
+            rows.extend((_count_row("Locations read", locations, warn=not locations),
+                         count("Directory entries considered", "entries")))
+        rows.extend((count("File contents read", "bytes", " bytes"),
+                     count("Files eligible for manual response", "actionable")))
+    else:
+        rows.extend((count("Recorded targets", "receipts"), count("Absent at recheck", "absent"),
+                     count("Original fingerprint seen again", "returned"),
+                     count("Different file at the same path", "changed"),
+                     count("Executable path seen without verification", "observed"),
+                     count("Older targets outside retained history", "dropped")))
+    return tuple(rows)
+
+
+def guard_menu(key):
+    def build(result, facts):
+        subject, checked_label, scope = _GUARD_SCOPE[key]
+        checked, matches, gaps = (value if type(value) is int and 0 <= value < 2 ** 63 else None
+                                  for value in (facts.get("checked"), facts.get("matches"), facts.get("gaps")))
+        if (key == "verification" and number(facts, "receipts") == gaps == 0
+                and not result.findings and not checked and not matches):
+            return ("No completed actions to verify yet", NEUTRAL,
+                    "A successful stop, block, isolation or deletion creates a local record for a later check.",
+                    (Section(subject, (Row("Recorded targets", "0"),), scope),))
+
+        details = _guard_details(key, facts)
+        counts = (_count_row(checked_label, checked), _count_row("Matches for review", matches, warn=bool(matches)),
+                  _count_row("Coverage gaps", gaps, warn=bool(gaps)))
+        limited = (facts.get("kind") != key or result.state not in ("clear", "review")
+                   or any(row.tone == WARN for row in (*details, counts[0], counts[2]))
+                   or matches is None)
+        if key == "verification":
+            unseen = any(number(facts, name) for name in ("observed", "changed", "returned"))
+            if number(facts, "receipts") != checked or (not matches and (number(facts, "absent") != checked or unseen)):
+                limited = True
+        if key == "botnet" and number(facts, "feed_matches") and not matches:
+            limited = True
+        if key in ("scripts", "persistence") and not matches and number(facts, "actionable"):
+            limited = True
+        review = max(matches or 0, len(result.findings))
+        sections = (Section(subject, counts, scope), Section("What the scanner measured", details))
+        if review:
+            headline = f"{subject} · {review:,} to review"
+            tone = BAD if any(getattr(item, "tripwire", False) for item in result.findings) else WARN
+            if not result.findings:
+                summary = "Details are unavailable. Run a fresh scan to review these matches."
+            elif key == "verification":
+                summary = "This recheck is read-only. Open Review findings and run a fresh scan before acting."
+            else:
+                summary = "Open Review findings to examine the supporting evidence and decide what is expected."
+            if result.findings and review > len(result.findings):
+                summary += f" The report includes {plural(len(result.findings), 'observation')}."
+            if limited:
+                summary += " Some checks were incomplete."
+        elif limited or not checked or result.state != "clear":
+            headline, tone = f"{subject} · limited coverage", WARN
+            summary = "Some checks could not be confirmed. Review the coverage below."
+            if not limited and result.state == "clear" and checked == 0 and key in ("scripts", "persistence"):
+                headline, tone = "No eligible files in the selected locations", NEUTRAL
+                summary = "No file contents were checked in this scan."
+        elif key == "verification":
+            headline, tone = "Recorded targets absent at recheck", GOOD
+            summary = "None of the recorded targets appeared at their original locations in this check."
+        else:
+            headline, tone = f"{subject} · no matches in this check", GOOD
+            summary = "No matching indicators were found within the scope shown below."
+        return headline, tone, summary, sections
+    return build
+
+
 # -- Optional tools and scanner packs ----------------------------------------
 
 def files_menu(noun, found, clear, note):
@@ -409,6 +559,30 @@ MENUS = {
         "How many running programs could and could not be inspected",
         "Which miners can be stopped or blocked for this session",
     ), miner_menu),
+    "behavior": ("Does recent activity suggest mining?", (
+        "Busy processes with additional mining signals",
+        "Whether NVIDIA usage and compute processes were visible",
+    ), guard_menu("behavior")),
+    "botnet": ("Did any connection show botnet indicators?", (
+        "Matches against current public address lists",
+        "Programs contacting many new peers in a short interval",
+    ), guard_menu("botnet")),
+    "bandwidth": ("Could a program be sharing my bandwidth?", (
+        "Device upload and download rates during the sample",
+        "Known relay programs and unusual patterns of public connections",
+    ), guard_menu("bandwidth")),
+    "scripts": ("Do local scripts show mining or bot activity?", (
+        "Mining and bot indicators in selected scripts and web files",
+        "Which matches are eligible for a confirmed file response",
+    ), guard_menu("scripts")),
+    "persistence": ("Could an automatic launch restart unwanted software?", (
+        "Scheduled launches and service definitions with suspicious instructions",
+        "How many locations were accessible and which checks were incomplete",
+    ), guard_menu("persistence")),
+    "verification": ("Did a previously removed target return?", (
+        "Whether a stopped program or removed file appeared at its old location",
+        "Exact fingerprint matches, replacements and unverified observations",
+    ), guard_menu("verification")),
     "defender": ("Did Microsoft Defender find malware?", (
         "The outcome of a Windows quick scan",
         "Threats Defender recorded in the last hour and the files involved",
