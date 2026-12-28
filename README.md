@@ -2,10 +2,12 @@
 
 ![Angerona Mini Scanner app icon](mini_scanner/assets/mini-scanner.png)
 
-A standalone desktop scanner for local spyware indicators, cryptomining
-processes, malware detections and host security posture. It uses Angerona’s
-ThemeUI and works independently or as a companion to SpywareGuard. Hover over
-a control, scanner, or finding to see its description.
+A desktop scanner for spyware, possible unauthorized mining, botnet indicators,
+bandwidth sharing and host security posture. Use it independently or alongside
+SpywareGuard. Hover over a control, scanner or finding for details.
+
+This guide describes `main`. The downloads link to the latest packaged release,
+which may have an earlier set of checks.
 
 **[Download Mini Scanner](https://github.com/Ag3nt47/Angerona-Mini-Scanner/releases/latest)** ·
 **[AngeronaSuite](https://github.com/Ag3nt47/AngeronaSuite)**
@@ -32,21 +34,28 @@ a control, scanner, or finding to see its description.
 The macOS packages use ad hoc signing and are not Apple-notarized. Windows
 packages are unsigned. Use the packages published in this repository’s Releases.
 
-Choose **Run Scan** to start the available scanners in parallel. Each scanner
+Launch as your ordinary user. Choose **Run Scan** for all available scanners
+or **Check now** for the [seven Tripwire checks](#tripwire-and-notifications). Each scanner
 shows its overall completed stages and reports current-task progress when the
 engine supplies a count. Pass, review, limited coverage and cancellation have
 separate labels. The read-only activity feed beside the radar shows the current
 scanner and collector as they report progress. A finished scan can still have
 findings or coverage gaps. Zero Breach shows the number of browser records
-checked during long scans. Its time limit is 45 minutes; at the limit it can
-preserve a partial report on macOS and Linux.
+checked during long scans. At the 45-minute limit it can preserve a partial
+report on macOS and Linux.
 
 ## Scanners
 
 | Scanner | Scope |
 | --- | --- |
 | Zero Breach | Offline checks for published indicators and contextual evidence from accessible local artifacts. |
-| Crypto Miner Guard | Recognized mining process names and executable paths. Confirmed blocking watches the exact executable fingerprint during the desktop session. |
+| Crypto Miner Guard | Checks running process names and executable filenames against known miners. |
+| Mining Behavior Guard | Looks for mining indicators alongside CPU activity, NVIDIA compute contexts or mining-specific options. GPU visibility depends on the driver and available tools. |
+| Botnet Guard | Compares visible public TCP peers with current indicator lists and checks for unusual patterns of new connections. |
+| Bandwidth Guard | Shows device-wide upload and download rates, known relay programs with public connections and unusual upload patterns. |
+| Script Guard | Reads selected scripts and web files in Downloads and Desktop for mining and bot indicators without executing them. |
+| Persistence Audit | Inspects selected Windows task and startup files, macOS launch definitions, or Linux service, autostart and cron files for suspicious launches. |
+| Remediation Verification | Rechecks recently stopped processes and removed files at their original locations. The card stays idle until there is an action to verify. |
 | Microsoft Defender | Windows quick scan and recent Protection history, subject to Windows permissions and configured threat-response policy. |
 | System Posture | Visible firewall and platform protections, including FileVault and Gatekeeper on macOS and BitLocker on Windows. |
 | Startup Audit | Selected startup folders, macOS launch items, Windows Run entries or Linux autostart and user-service locations. |
@@ -59,31 +68,38 @@ preserve a partial report on macOS and Linux.
 | Lynis (optional) | Runs local macOS and Linux hardening audits under the current user's permissions. |
 | ClamAV (optional) | Local malware signature matches once the engine and current definitions are installed. |
 
+## Tripwire and notifications
+
+**Check now** runs Crypto Miner Guard, Mining Behavior Guard, Botnet Guard,
+Bandwidth Guard, Script Guard, Persistence Audit and Remediation Verification.
+Turn on **Tripwire** to repeat these checks every five minutes while the desktop
+app is open. It starts off, remembers your choice and yields to **Run Scan**.
+
+- **Review alerts** opens the stronger indicators retained in the current
+  session. A full scan can raise an in-app warning even with Tripwire off.
+  Use **Review findings** for the broader results. Tripwire never removes a
+  target automatically.
+- Unresolved warnings remain visible across restarts. With Tripwire on, supported
+  desktops can also show a generic notification at most once every 15 minutes
+  while a warning remains. The notification contains no target details.
+- A warning clears after two complete checks of that scanner at least a minute
+  apart find no matches. A gap or missing required source interrupts this
+  sequence. Turning Tripwire off stops its timer and notifications. Reopening
+  a saved scan does not clear a warning.
+
 ## Scanner menus
 
-Click anywhere on a scanner card to open that scanner's own report menu. Each
-menu answers one question in plain language, lists what the scanner reveals,
-and shows what it looked at, what it found and what it could not check.
-
-| Scanner | Question its menu answers |
-| --- | --- |
-| Zero Breach | Have I been spied on? |
-| Crypto Miner Guard | Is something mining on this device? |
-| Microsoft Defender | Has Windows caught malware? |
-| System Posture | Are the built-in protections on? |
-| Startup Audit | What starts by itself? |
-| Network Exposure | What can reach this device over the network? |
-
-Optional tools and scanner packs have menus of their own.
+Open a scanner card to see what it checked, its findings and coverage gaps.
+A pass applies to the visible sample. A shared address, a busy GPU or high
+upload volume alone cannot prove infection. Transfer rates cover the whole
+device. Confirm whether you authorized the program before taking action.
 
 The Zero Breach menu shows how many published spyware indicators matched, the
 spyware families it compared against (mercenary spyware delivered by
 zero-click and one-click attacks is listed separately), each place it looked
 with its result, settings that make spying easier, and every place it could
-not check. A match is evidence to review, not proof of infection. A scan with
-no matches means no *known* indicators were found in the places it could
-read; it is not a clean bill of health, and an unchecked place is never shown
-as clean. The menu links to the Access Now Digital Security Helpline and the
+not check. A scan with no matches means no *known* indicators were found
+in the places it could read. The menu links to the Access Now Digital Security Helpline and the
 Amnesty International Security Lab.
 
 ![Synthetic Zero Breach menu with matched indicators](docs/demos/scanner-menu.png)
@@ -93,17 +109,26 @@ response actions. **Copy report** copies the menu as plain text.
 
 ## Review and respond
 
-Open **Review findings** for all results, or open a scanner's menu and choose
-**Review findings** there for that scanner alone.
-Each row identifies the reporting scanner by name and icon. The review shows the
-reason, PID, suspect path and file fingerprint when available. **File tree**
-shows the full location and directory hierarchy for the selected finding. **Kill process** and **Block miner** apply to verified same-user
-miner processes. **Isolate file** moves an eligible user-owned file into the
-private quarantine with its original path and SHA-256 receipt. **Delete file**
-permanently deletes a revalidated file. **Kill / remove all…** lets you choose
-and confirm a bulk action for eligible targets in the current review. Protected
-paths, third-party rule matches, references and incomplete identities remain
-review-only.
+1. Open **Review findings** and inspect the reason, process ID, file path
+   and fingerprint when available. **File tree** shows the full location.
+   Open the app as your ordinary user and wait for the full scan to finish.
+2. **Kill process** stops an eligible, revalidated same-user process.
+   **Block miner** or **Block executable** also watches for the same executable
+   fingerprint and attempts to stop a matching restart for this desktop session.
+   A matching process name alone does not authorize blocking.
+3. **Isolate file** moves an eligible user file into private quarantine with
+   its original path and SHA-256 receipt. **Delete file** permanently removes a
+   revalidated file. Prefer isolation if you may need the file for investigation.
+4. After a successful response, **Remediation Verification** checks the latest
+   32 recorded targets. It distinguishes absent targets, original fingerprints,
+   different files at the same path and unverifiable results. Check again after
+   a restart. A recheck cannot authorize another action or prove complete removal.
+
+Botnet, mining behavior and bandwidth responses need individual confirmation
+that use is unauthorized. **Kill / remove all…** excludes those three checks.
+Address matches alone, protected files, incomplete identities, custom pack
+matches and verification records stay review-only. Review related launch
+entries and installed software separately.
 
 **Suggest patch** gives guidance specific to the scanner. **Ask AI** uses a
 local Ollama model on loopback when available. It submits the platform and
@@ -152,6 +177,21 @@ Send and receive text, or insert a scan summary and review it before sending.
 The panel does not handle attachments, and incoming messages cannot trigger
 scans or response actions.
 
+## Definitions and automatic downloads
+
+At startup and every four hours while open, the desktop app checks for updates
+and downloads the public [Feodo Tracker](https://feodotracker.abuse.ch/) and
+[Emerging Threats](https://rules.emergingthreats.net/) address lists over HTTPS.
+This happens even with Tripwire off. Matching happens locally. The updater
+sends no process or connection inventory and never probes listed addresses.
+
+Watch **Definitions** for progress or open **Tools & updates** for recent
+notifications. **Check for updates** retries the downloads. Mini Scanner
+validates format, size and freshness before replacing each cached list. A
+failed refresh can leave a usable cache. A list expires after 24 hours without
+a successful check or seven days from publication. Check **Botnet Guard** for
+source availability. A headless scan uses the local cache.
+
 ## GitHub tools and updates
 
 **Add tool / scan** opens a menu with curated tools and a repository field for
@@ -186,31 +226,35 @@ being asked. Once the update is ready and the app has been idle for a few
 seconds, Mini Scanner shows a ten-second countdown, restarts, installs the
 update and reopens. A click or key press postpones the restart, and it waits
 for a running scan, update or patch, an open dialog, or an unsent Signal
-draft. Each downloaded package gets one automatic restart; if its install
+draft. Each downloaded package gets one automatic restart. If installation
 fails, the installed version reopens and reports why. Turn **Install updates
-automatically** off in **Tools & updates** to install on exit instead;
+automatically** off in **Tools & updates** to install on exit.
 **Restart to update** applies a verified update at any time. Source checkouts
 or installs in protected folders display the release
 link for manual installation. Microsoft Defender follows Windows Security.
 
-Every scanner's requirements are checked before it runs. A scanner that lacks
-one does not start; its card names what is missing, and the tool's details in
-**Tools & updates** list each requirement with its state. The same update
-check installs what Mini Scanner can supply itself: a curated scanner whose
-files are missing or no longer match their verified download is downloaded
-and verified again, and an installed ClamAV with no signature database gets
-one from ClamAV's own updater (`freshclam`), which checks the publisher's
-signature. What only you can supply stays yours to choose: an ordinary-user
-session for Zero Breach, a lockfile or event log to scan, ClamAV itself.
+Scanner cards identify missing requirements that prevent a scan. Open
+**Tools & updates** for details. The updater downloads and verifies missing
+or changed files for installed curated tools. If ClamAV lacks a signature
+database, its own updater (`freshclam`) retrieves one and checks the publisher's
+signature. ClamAV itself is an optional manual install. Select a lockfile
+or event log if you use OSV-Scanner or Hayabusa. Run Zero Breach as your
+ordinary user.
 
 ## Scan performance
 
-Within a scan, Crypto Miner Guard and Network Exposure share their process
-and TCP listener inventories with local rule packs. Packs that check file
-fingerprints also share one bounded pass over the executables. Each pack
-still verifies its own rules and reports gaps. The next scan collects fresh
-inventories. Cancelling a scan leaves any confirmed miner watch active for
-the rest of the desktop session.
+Mining Behavior Guard, Botnet Guard and Bandwidth Guard share two short
+sampling intervals. The scanner can inspect selected same-user program
+arguments locally for mining signals. Reports from these checks exclude raw
+arguments and remote addresses. Other checks reuse process, listener and file inventories
+within each run. Tripwire uses at most two scan workers. A full scan uses up to
+eight. Cancelling a scan leaves a separately confirmed executable block active.
+
+Script Guard checks up to 128 files and Persistence Audit up to 384 launch
+definitions. Each limits reads to 256 KiB per file and 4 MiB overall. Short
+samples can miss intermittent activity. Permissions, unsupported GPU telemetry,
+scan limits and unavailable lists can leave gaps. Use the scanner menus to see
+the scope before concluding that a threat is gone.
 
 Run `python -m scripts.benchmark_scans` from a source checkout with the
 runtime dependencies installed. It reports median elapsed time and parent
@@ -228,8 +272,11 @@ Scanner workspaces, transient logs, and partially prepared downloads are
 removed when their operations finish. At startup, Mini Scanner also clears
 its own interrupted work and downloads that are at least 48 hours old.
 **Tools & updates → Clean temporary files** runs that cleanup and clears the
-bounded session activity log. The latest review and quarantine receipts are
-kept for inspection.
+bounded session activity log. This keeps the latest detailed review, quarantined
+files, receipts and cached definitions. The verification history stores relative
+file locations, hashed process paths and available fingerprints. Tripwire saves
+its setting and unresolved scanner and source IDs separately. Treat the local
+review and receipts as private because they can include paths and identifiers.
 
 ## Build from source
 
