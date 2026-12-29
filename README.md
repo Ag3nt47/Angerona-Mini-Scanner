@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/demos/mini-scanner-intro.gif" width="960" alt="Angerona Mini Scanner — animated shield and radar sweep, with spyware, mining, botnet and host posture checks"></p>
+
 # Angerona Mini Scanner
 
 ![Angerona Mini Scanner app icon](mini_scanner/assets/mini-scanner.png)
