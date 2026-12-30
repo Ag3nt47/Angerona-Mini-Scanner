@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
 
 from mini_scanner import patch_panel, patches, project_scans, scans, ui
 
@@ -25,6 +25,19 @@ class DesktopRoutes(unittest.TestCase):
         self.window = ui.MiniWindow(self.root)
         self.addCleanup(self.window.deleteLater)
         self.addCleanup(self.window.close)
+
+    def test_minimum_window_fits_sidebar_and_scan_controls_with_real_theme(self):
+        window = self.window
+        window.setStyleSheet(ui.stylesheet())
+        window.resize(900, 640)
+        window.show()
+        self.app.processEvents()
+        brand = window.findChild(QLabel, "Brand")
+        for control in (brand, window.watch.enabled, window.scan_schedule.button):
+            self.assertTrue(control.isVisible())
+            self.assertGreaterEqual(control.width(), control.minimumSizeHint().width(), control.text())
+        self.assertLess(window.watch.enabled.geometry().right(), window.watch.status.geometry().left())
+        self.assertEqual(window.width(), 900)
 
     def test_navigation_and_patch_preview_decline(self):
         window = self.window

@@ -216,7 +216,7 @@ def stylesheet():
     QWidget#MiniWindow, QWidget#MiniPage, QScrollArea#MiniScroll {{ background: #0b131f; }}
     QWidget#MiniSidebar {{ background: #0e1826; border-right: 1px solid #203144; }}
     QLabel {{ background: transparent; color: {p['text']}; }}
-    QLabel#Brand {{ color: #f1f7fc; font-size: 19px; font-weight: 750; }}
+    QLabel#Brand {{ color: #f1f7fc; font-size: 19px; font-weight: 750; letter-spacing: 2px; }}
     QLabel#BrandSub {{ color: #94a9bd; font-size: 10px; font-weight: 650; letter-spacing: 2px; }}
     QLabel#MiniPageTitle {{ color: #f4f8fc; font-size: 29px; font-weight: 760; }}
     QLabel#MiniSection {{ color: #eef5fa; font-size: 19px; font-weight: 730; }}
@@ -229,6 +229,11 @@ def stylesheet():
     QLabel#MiniNumber {{ color: #e5f0fa; font-family: 'Menlo','Consolas',monospace; font-size: 17px; font-weight: 700; }}
     QLabel#MiniTask {{ color: #a4b7c9; font-size: 11px; }}
     QFrame#MiniCard {{ background: #111d2c; border: 1px solid #22354a; border-radius: 13px; }}
+    QCheckBox#TripwireToggle {{ background: transparent; color: #e4eff9; spacing: 7px; font-weight: 650; }}
+    QCheckBox#TripwireToggle::indicator {{ width: 14px; height: 14px; border-radius: 4px;
+        border: 1px solid #91a7bd; background: #0a1522; }}
+    QCheckBox#TripwireToggle::indicator:checked {{ border-color: #67dff4; background: #67dff4; }}
+    QCheckBox#TripwireToggle:focus, QCheckBox#TripwireToggle:hover {{ color: #7fe8fc; }}
     QAbstractButton#MiniScanCard:hover QFrame#MiniCard,
     QAbstractButton#MiniScanCard:focus QFrame#MiniCard {{
       background: #14263a; border-color: #51b9d5;

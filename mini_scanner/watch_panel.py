@@ -31,7 +31,9 @@ class WatchPanel(QFrame):
         layout.setContentsMargins(15, 7, 15, 7)
         layout.setSpacing(4)
         row = QHBoxLayout()
+        row.setSpacing(12)
         self.enabled = QCheckBox("Tripwire")
+        self.enabled.setObjectName("TripwireToggle")
         self.enabled.setChecked(self.warnings.enabled)
         describe(self.enabled, "Check local activity every five minutes while Mini Scanner is open. "
                  "Unresolved alerts repeat every 15 minutes on supported desktops. No automatic removal.")
