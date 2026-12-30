@@ -16,7 +16,8 @@ concurrency:
 jobs:
   verify:
     name: Test and launch ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    # If the Apple Silicon queue times out before a runner starts, retry on the other image.
+    runs-on: ${{ matrix.target == 'macos-arm64' && github.run_attempt > 1 && 'macos-26' || matrix.runner }}
     timeout-minutes: 22
     strategy:
       fail-fast: false
@@ -26,7 +27,7 @@ jobs:
             target: linux-x64
           - runner: windows-2022
             target: windows-x64
-          - runner: macos-26
+          - runner: macos-15
             target: macos-arm64
           - runner: macos-26-intel
             target: macos-x64
