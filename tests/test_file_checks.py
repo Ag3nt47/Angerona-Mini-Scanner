@@ -84,6 +84,49 @@ class FileChecks(unittest.TestCase):
         self.assertEqual([f.tripwire for f in result.findings], [False, True, False])
         self.assertTrue(all(not f.actionable and f.file is None for f in result.findings))
 
+    def test_added_formats_are_review_only_and_keep_original_budget_priority(self):
+        formats = ("jsx", "ts", "tsx", "mts", "cts", "vue", "svelte", "astro", "es6", "xhtml", "svg")
+        added = [self.sample(f"Desktop/sample.{suffix.upper()}", MINING) for suffix in formats]
+        with patch.object(checks, "user_file", side_effect=AssertionError("No response authority")):
+            result = self.scripts(added)
+        self.assertEqual((result.report["checked"], result.report["matches"]), (11, 11))
+        self.assertTrue(all(not f.tripwire and not f.actionable and f.file is None for f in result.findings))
+        old = self.sample("Desktop/example.sh", MINING)
+        with patch.object(checks, "MAX_SCRIPTS", 1):
+            result = self.scripts([*added, old])
+        self.assertEqual(result.findings[0].file, user_file(old))
+        self.assertEqual(result.report["gaps"], 11)
+
+    def test_binary_transport_stream_is_a_gap_even_with_text_markers(self):
+        media = self.sample("Downloads/movie.ts", b"G" + bytes(187) + MINING)
+        result = self.scripts([media])
+        self.assertEqual((result.state, result.report["checked"], result.report["gaps"]), ("limited", 0, 1))
+        self.assertFalse(result.findings)
+
+    def test_literal_filters_preserve_variants_and_boundaries(self):
+        for name in ("CoinHive", "CryptoLoot", "Crypto-Loot"):
+            self.assertTrue(checks._classify(name + " . USER stratum+tls://fixture.invalid", True, False)[2])
+        for control in ("C2.Address", "CNC_host", "COMMAND-CONTROLendpoint"):
+            self.assertTrue(checks._classify(control + " qbot bot_id", False, False)[2])
+        for option in ("wallet", "coin", "algo", "pool", "rig-id", "donate-level"):
+            self.assertIsNotNone(checks._classify("XMRig --" + option, False, False))
+            self.assertIsNone(checks._classify("XMRig ô--" + option, False, False))
+            self.assertIsNone(checks._classify("XMRig --" + option + "suffix", False, False))
+        for name in scans.MINER_NAMES:
+            self.assertIsNotNone(checks._classify(name.upper(), False, True))
+            self.assertIsNone(checks._classify(name + "-docs", False, True))
+
+    def test_expanded_budgets_count_overflow_and_still_check_the_last_item(self):
+        # 192 x 32 KiB reaches exactly 6 MiB. One extra file exceeds the count.
+        item = self.sample("Downloads/example.py", b" " * 32768)
+        result = self.scripts([item] * 193)
+        self.assertEqual((result.report["checked"], result.report["bytes"], result.report["gaps"]),
+                         (192, 6 * 1024 * 1024, 1))
+        launch = self.sample("crontab", b"ordinary")
+        with patch.object(checks, "_entries", return_value=iter([launch] * 577)):
+            result = self.scheduled(("cron", launch))
+        self.assertEqual((result.report["checked"], result.report["gaps"]), (576, 1))
+
     def test_benign_files_comments_and_single_names_do_not_trigger(self):
         files = [
             self.sample("Downloads/notes.sh", b"# " + MINING),

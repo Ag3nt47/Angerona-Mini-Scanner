@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import http.client
 import math
 import platform
 import shutil
@@ -31,6 +32,7 @@ from .patch_panel import PatchPanel
 from .project_scans import INPUT_LABELS, inputs, select_input
 from .review import ReviewDialog
 from .scanner_view import ScannerDialog
+from .scan_schedule import ScanSchedule
 from .scans import (BUILTINS, BUNDLED, TRIPWIRE_KEYS, Cancelled, Progress, ScanBatch, command, describe_zero, load_review,
                     no_actions, process_data, public_report, stop_miner, store_review)
 from .watch_panel import WatchPanel
@@ -187,6 +189,7 @@ class MiniWindow(QMainWindow):
         self.definitions_event.connect(self._definition_update)
         content.addWidget(self.stack, 1)
         base.addLayout(content, 1)
+        self.scan_schedule = ScanSchedule(self)
         self._build_overview()
         self._build_tools()
         self._build_signal()
@@ -378,6 +381,7 @@ class MiniWindow(QMainWindow):
         heading.addStretch()
         self.scanner_count = label("", "MiniMeta")
         heading.addWidget(self.scanner_count)
+        heading.addWidget(self.scan_schedule.button)
         layout.addLayout(heading)
         self.cards = QGridLayout()
         self.cards.setSpacing(9)
@@ -480,6 +484,7 @@ class MiniWindow(QMainWindow):
         self.batch = ScanBatch(self.tools, self.stop)
         self._rebuild_cards()
         self.scanning = self.started = True
+        self.scan_schedule.started()
         self.watch._render()
         self.trace_seen.clear()
         self.trace.setPlainText("> Starting local scanners")
@@ -498,8 +503,9 @@ class MiniWindow(QMainWindow):
                 write_json(self.root / "latest-summary.json", public_report(batch.scanners, state, finished=True))
                 store_review(self.root, batch.scanners, state)
             self.scan_done.emit((state, ""))
-        except (OSError, RuntimeError) as exc:
-            self.scan_done.emit((dict(batch.progress), str(exc)))
+        except Exception as exc:
+            # Never strand the UI or the update/schedule timers in a busy state.
+            self.scan_done.emit((dict(batch.progress), str(exc) or type(exc).__name__))
 
     def _scan_complete(self, outcome):
         state, error = outcome
@@ -531,8 +537,8 @@ class MiniWindow(QMainWindow):
         self.hero_headline.setText(title)
         self.hero_detail.setText((f"{review} scanner(s) flagged items   ·   {limited} with gaps or interruption"
                                   if review or limited else "The available checks have returned a result.")
-                                 + (" · Could not save the local summary." if error else ""))
-        self._activity(title)
+                                 + (" · Scan or local report interrupted. See activity." if error else ""))
+        self._activity(title + (" · " + error[:180] if error else ""))
 
     def _verification_result(self, result):
         progress = Progress("verification", result.state, 100, 100, result.message, result)
@@ -732,8 +738,8 @@ class MiniWindow(QMainWindow):
                 self.tool_summary.setText("Could not save scan inputs. The previous selection is still in use.")
 
     def _restart_update(self):
-        if self.scanning or self.updating or self.patch_panel.busy_install:
-            self.tool_summary.setText("Wait for the current operation to finish before restarting.")
+        if self._auto_update_busy():
+            self.tool_summary.setText("Finish active work and clear any message draft before restarting.")
             return
         self.restart_for_update = True
         self.close()
@@ -760,8 +766,11 @@ class MiniWindow(QMainWindow):
 
     def _arm_auto_update(self):
         """Start or stop the automatic restart for a verified, staged update."""
+        previous = self.auto_record
         self.auto_record = self.app_updates.automatic() if self.auto_install.isChecked() else None
         if self.auto_record:
+            if previous != self.auto_record:
+                self.auto_deadline = None
             self.auto_timer.start()
         else:
             self.auto_timer.stop()
@@ -770,7 +779,8 @@ class MiniWindow(QMainWindow):
             self.auto_deadline = None
 
     def _auto_update_busy(self):
-        return bool(self.scanning or self.watch.pending or self.updating or self.patch_panel.busy_install
+        return bool(self.scanning or self.watch.pending or self.updating or self.guard_busy
+                    or self.patch_panel.busy_install or self.patch_panel.future
                     or QApplication.activeModalWidget() or QApplication.activePopupWidget()
                     or self.compose.toPlainText().strip())
 
@@ -804,6 +814,8 @@ class MiniWindow(QMainWindow):
         try:
             self.app_updates.mark_automatic(record)
         except OSError:
+            self.auto_record = None
+            self.tool_summary.setText("Could not save the restart request. Update deferred until exit.")
             return
         self.restart_for_update = True
         self.close()
@@ -835,7 +847,7 @@ class MiniWindow(QMainWindow):
             self._begin_update(self._check_advanced, key, assets)
 
     def _check_updates(self):
-        if not self.updating:
+        if not self.updating and not self.guard_stop.is_set():
             self._begin_update(self._all_updates)
 
     def _begin_update(self, action, *args):
@@ -847,6 +859,9 @@ class MiniWindow(QMainWindow):
         def work():
             try:
                 action(*args)
+            except Exception as exc:
+                if not self.update_stop.is_set():
+                    self.guard_event.emit(f"Update check interrupted · {str(exc)[:180]}")
             finally:
                 self.update_done.emit()
 
@@ -930,7 +945,7 @@ class MiniWindow(QMainWindow):
             self.app_updates.check(self.update_event.emit, self.update_stop)
         except Cancelled:
             return
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, http.client.HTTPException) as exc:
             self.update_event.emit(Update("app", "Mini Scanner", "failed", f"Desktop update failed · {exc}"))
 
     def _check_advanced(self, key, assets=None):
@@ -969,8 +984,8 @@ class MiniWindow(QMainWindow):
             self.tool_summary.setText(f"{item.name} · {item.message}")
         elif item.state == "failed":
             self.tool_summary.setText(f"{item.name} · {item.message[:180]}")
-        if item.state == "downloading" and item.key in self.tool_metadata:
-            # Keep the selection and installed-tool inventory while bytes arrive.
+        if item.key in self.tool_metadata and item.state != "installed":
+            # A status change does not invalidate the installed-tool inventory.
             for index, key in enumerate(self.tool_keys):
                 if key == item.key or (item.key == "app" and key in BUNDLED):
                     self._set_tool_row(index, self.tool_metadata[key][0], "")
@@ -1206,6 +1221,30 @@ class MiniWindow(QMainWindow):
             self._show_page(3)
             event.ignore()
             return
+        # Prepare the detached helper before tearing down the running app. A
+        # failed restart must leave the current session and its work available.
+        try:
+            scheduled = self.app_updates.schedule(restart=self.restart_for_update)
+            if self.restart_for_update and not scheduled:
+                raise ValueError("The staged update is no longer available.")
+        except (OSError, ValueError, KeyError, RuntimeError, psutil.Error) as exc:
+            message = f"Update deferred · {str(exc)[:220]}"
+            try:
+                write_json(self.root / "app-updates/result.json", {"status": "failed", "message": message})
+            except OSError:
+                pass
+            if self.restart_for_update:
+                self.auto_timer.stop()
+                self.auto_record = self.auto_deadline = None
+                self.restart_for_update = False
+                self.tool_summary.setText(message)
+                self._activity(message)
+                event.ignore()
+                return
+        self.scan_schedule.timer.stop()
+        self.auto_timer.stop()
+        self.refresh.stop()
+        self.saved_timer.stop()
         self.stop.set()
         self.patch_panel.stop.set()
         self.update_stop.set()
@@ -1213,10 +1252,6 @@ class MiniWindow(QMainWindow):
         self.watch.shutdown()
         self.guard_timer.stop()
         self.bridge.disconnect()
-        try:
-            self.app_updates.schedule(restart=self.restart_for_update)
-        except (OSError, ValueError, KeyError) as exc:
-            write_json(self.root / "app-updates/result.json", {"status": "failed", "message": str(exc)[:250]})
         self.workers.shutdown(wait=False, cancel_futures=True)
         event.accept()
 

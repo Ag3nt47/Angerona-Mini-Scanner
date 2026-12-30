@@ -70,12 +70,12 @@ class AutomaticUpdateTests(unittest.TestCase):
         outcome = app_updates.read_json(updates.root / "result.json", 8192)
         return status, outcome, popen, target
 
-    def test_a_failed_install_reopens_the_installed_app_after_a_restart(self):
+    def test_a_changed_install_is_never_relaunched_after_a_restart(self):
         with tempfile.TemporaryDirectory() as folder:
             status, outcome, popen, target = self.failed_install(folder, True)
             self.assertEqual((status, outcome["status"]), (1, "failed"))
             self.assertIn("changed since staging", outcome["message"])
-            self.assertEqual(popen.call_args.args[0], [str(target)])
+            popen.assert_not_called()
             self.assertEqual(target.read_bytes(), b"installed")
 
     def test_a_failed_install_on_close_does_not_reopen_the_app(self):

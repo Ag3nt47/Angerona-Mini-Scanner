@@ -120,6 +120,9 @@ def main():
     parser.add_argument("--self-test", metavar="RECEIPT", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.update_probe:
+        # Also verify the packaged Qt and desktop dependencies after relocation.
+        if getattr(sys, "frozen", False):
+            from mini_scanner.ui import MiniWindow  # noqa: F401
         from mini_scanner import VERSION
         from mini_scanner.storage import write_json
         write_json(Path(args.update_probe).resolve(), {"version": VERSION})

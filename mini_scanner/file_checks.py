@@ -18,19 +18,22 @@ from .response import user_file
 
 
 MAX_FILE = 256 * 1024
-MAX_TOTAL = 4 * 1024 * 1024
-MAX_SCRIPTS = 128
-MAX_LAUNCH = 384
+MAX_TOTAL = 6 * 1024 * 1024
+MAX_SCRIPTS = 192
+MAX_LAUNCH = 576
 MAX_FINDINGS = 64
 MAX_ENTRIES = 1800
 
 _BROWSER = {".htm", ".html", ".js", ".mjs", ".cjs", ".hta"}
+# Source and web formats outside the original response scope are review-only.
+_REVIEW_ONLY = {".jsx", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte", ".astro", ".es6", ".xhtml", ".svg"}
 _SCRIPTS = _BROWSER | {
     ".ps1", ".psm1", ".bat", ".cmd", ".vbs", ".wsf", ".sh", ".bash", ".zsh",
     ".command", ".py", ".pyw", ".pl", ".rb", ".php", ".lua",
 }
 _POOL = re.compile(r"\bstratum(?:\+(?:tcp|ssl|tls))?://")
-_MINING_OPTION = re.compile(r"(?<!\w)--(?:wallet|coin|algo|pool|rig-id|donate-level)\b")
+_OPTIONS = ("--wallet", "--coin", "--algo", "--pool", "--rig-id", "--donate-level")
+_MINING_OPTION = re.compile(r"(?<!\w)(?:" + "|".join(_OPTIONS) + r")\b")
 _BROWSER_MINER = re.compile(r"\b(?:coinhive|cryptoloot|crypto-loot)\s*\.\s*(?:anonymous|user)\b")
 _BOT = re.compile(r"\b(?:mirai|gafgyt|qakbot|qbot|emotet|glupteba|botnet|trickbot|moobot|zloader)\b")
 _CONTROL = re.compile(r"\b(?:c2|cnc|command[_.-]?control)[_.-]?(?:server|host|url|address|endpoint)\b")
@@ -41,18 +44,22 @@ _TRANSIENT = re.compile(r"(?:/tmp/|/var/tmp/|/dev/shm/|/downloads/|/appdata/loca
 def _classify(text, browser, scheduled):
     """Independent signals are required. No single program name authorizes removal."""
     text = text.lower()
-    pool = bool(_POOL.search(text))
-    if browser and (_BROWSER_MINER.search(text) or (pool and "webassembly" in text)):
+    # Cheap literal checks skip costly boundary scans. Only the full expressions
+    # decide matches, including Unicode word boundaries and option separators.
+    pool = "stratum" in text and bool(_POOL.search(text))
+    library = browser and ("coinhive" in text or "crypto" in text) and bool(_BROWSER_MINER.search(text))
+    if browser and (library or (pool and "webassembly" in text)):
         return ("Browser mining indicators", "A browser script references a mining library or pool runtime.",
-                bool(pool and _BROWSER_MINER.search(text)))
-    option = bool(_MINING_OPTION.search(text))
+                pool and library)
+    option = "--" in text and any(name in text for name in _OPTIONS) and bool(_MINING_OPTION.search(text))
     if pool or option or scheduled:
-        # Use the same name inventory as Crypto Miner Guard without retaining arguments.
-        client = any(token[0] in scans.MINER_NAMES for token in re.finditer(r"[a-z0-9_-]+", text))
-        if (client and (pool or option or scheduled)) or (pool and option):
+        client = any(name in text for name in scans.MINER_NAMES) and any(
+            token[0] in scans.MINER_NAMES for token in re.finditer(r"[a-z0-9_-]+", text))
+        if client or (pool and option):
             return ("Mining indicators", "A launch or pool configuration contains mining indicators. "
                     "Confirm who authorized this file.", client and pool)
-    if _CONTROL.search(text) and _AGENT.search(text):
+    if (("c2" in text or "cnc" in text or "command" in text)
+            and _CONTROL.search(text) and _AGENT.search(text)):
         family = bool(_BOT.search(text))
         return ("Possible bot control configuration",
                 "A control endpoint appears with a bot identifier or traffic-abuse indicator. "
@@ -145,7 +152,9 @@ def _inspect(path, kind, report, findings):
         if not records:
             return
     report["checked"] += 1
-    browser = path.suffix.lower() in _BROWSER
+    suffix = path.suffix.lower()
+    review_only = report["kind"] == "scripts" and suffix in _REVIEW_ONLY
+    browser = suffix in _BROWSER or review_only
     candidates = (_classify(record, browser, report["kind"] == "persistence") for record in records)
     reason = max(filter(None, candidates), key=lambda result: result[2], default=None)
     if reason is None:
@@ -155,6 +164,8 @@ def _inspect(path, kind, report, findings):
         report["gaps"] += 1
         return
     title, detail, strong = reason
+    if review_only:
+        strong = False
     identity = None
     if strong and not browser and report["actionable"] < 16:
         candidate = user_file(path)
@@ -188,7 +199,15 @@ def scan_scripts(update, stop, tools):
     roots = (home / "Downloads", home / "Desktop")
     if not files and not gaps and not any(folder.is_dir() for folder in roots):
         report["gaps"] += 1
-    scripts = [path for path in files if path.suffix.lower() in _SCRIPTS]
+    scripts, extra = [], []
+    for path in files:
+        suffix = path.suffix.lower()
+        if suffix in _SCRIPTS:
+            scripts.append(path)
+        elif suffix in _REVIEW_ONLY:
+            extra.append(path)
+    # Keep the original formats first when sharing the bounded budget.
+    scripts.extend(extra)
     report["gaps"] += max(0, len(scripts) - MAX_SCRIPTS)
     for index, path in enumerate(scripts[:MAX_SCRIPTS], 1):
         scans.verify_cancel(stop)

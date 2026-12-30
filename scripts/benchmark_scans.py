@@ -57,6 +57,50 @@ def packs(root):
         timed("Eight rule packs, one 32 MiB executable", run)
 
 
+def static_checks(root):
+    """Include directory traversal, decoding, classification and local identity checks."""
+    from mini_scanner import file_checks
+
+    home = (root / "fixtures").resolve()
+    folder = home / "Downloads"
+    folder.mkdir(parents=True)
+    scripts = (".js", ".sh", ".py", ".ps1", ".html", ".bat")
+    lines = b"const table = rows.map(row => row.value * 2);\n" * 640
+    for i in range(120):
+        suffix = scripts[i % len(scripts)]
+        signals = (b"bot_id c2_endpoint", b"CoinHive.Anonymous", b"XMRig stratum://fixture.invalid")
+        marker = signals[(i // 10) % 3] if i % 10 == 0 else b""
+        (folder / f"sample-{i}{suffix}").write_bytes(lines + marker)
+
+    services = home / "services"
+    services.mkdir()
+    for i in range(300):
+        marker = b"/tmp/fixture" if i % 25 == 0 else b"/opt/fixture"
+        (services / f"{i}.service").write_bytes(b"ExecStart=" + marker + b" --label sample" * 320)
+
+    stop = threading.Event()
+
+    def run(check, checked, matches):
+        result = check(lambda *_: None, stop, None)
+        assert result.state == "review" and result.report["gaps"] == 0
+        assert result.report["checked"] == checked and result.report["matches"] == matches
+
+    with patch.object(Path, "home", return_value=home), \
+            patch.object(file_checks, "_sources", return_value=(("service", services),)):
+        timed("120 local scripts", lambda: run(scans.scan_scripts, 120, 12))
+        timed("300 launch definitions", lambda: run(scans.scan_persistence, 300, 12))
+
+
+def reviews(root):
+    rows = [scans.Finding("Local observation", "Review this file.", path=str(root / str(i)))
+            for i in range(550)]
+    scanner = scans.Scanner("scripts", "Script Guard", "", "shield")
+    result = scans.Result("review", "Review", rows)
+    state = {"scripts": scans.Progress("scripts", "review", 100, 100, "Review", result)}
+    timed("Store 550 local findings", lambda: scans.store_review(root, [scanner], state))
+    assert len(scans.load_review(root)[1]["scripts"].result.findings) == 550
+
+
 def desktop(root):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
@@ -89,6 +133,8 @@ def main():
         root = Path(folder)
         desktop(root)
         packs(root)
+        static_checks(root)
+        reviews(root)
 
     def child():
         result = scans.command([sys.executable, "-c", "print('ok')"], threading.Event())

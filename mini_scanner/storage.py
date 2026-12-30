@@ -31,11 +31,11 @@ def read_json(path: Path, limit: int = 1_048_576):
     return json.loads(raw)
 
 
-def write_json(path: Path, payload: dict):
+def write_json(path: Path, payload: dict, *, default=None):
     fd, name = tempfile.mkstemp(prefix=".write-", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream, ensure_ascii=True, allow_nan=False)
+            stream.write(json.dumps(payload, ensure_ascii=True, allow_nan=False, default=default))
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)

@@ -1,17 +1,19 @@
 """Verify and stage desktop releases, then replace the exiting application."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 from pathlib import Path
 import platform
 import plistlib
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import psutil
 
@@ -81,9 +83,36 @@ def newest_release():
             raise
         exc.close()
         releases = [public_release(APP_REPO)]
-    releases = [item for item in releases if not item.get("draft") and not item.get("prerelease")
+    if not isinstance(releases, list):
+        raise ValueError("The GitHub release listing is invalid.")
+    releases = [item for item in releases if isinstance(item, dict) and isinstance(item.get("tag_name"), str)
+                and not item.get("draft") and not item.get("prerelease")
                 and item.get("tag_name", "").startswith(PREFIX) and version(item["tag_name"][len(PREFIX):])]
     return max(releases, key=lambda item: version(item["tag_name"][len(PREFIX):]), default=None)
+
+
+def _retryable(exc):
+    if isinstance(exc, HTTPError):
+        return exc.code in {408, 500, 502, 503, 504}
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(reason, ssl.SSLError):
+        return False
+    return isinstance(reason, (TimeoutError, ConnectionError, http.client.IncompleteRead)) or isinstance(exc, URLError)
+
+
+def _probe(binary, build, work, stop):
+    receipt = work / "probe.json"
+    receipt.unlink(missing_ok=True)
+    status, _ = command([str(binary), "--update-probe", str(receipt)], stop, work=work, timeout=100)
+    if status or read_json(receipt, 1024) != {"version": build}:
+        raise ValueError("The desktop package failed its version probe.")
+
+
+def _matches(target, expected):
+    try:
+        return not target.is_symlink() and tree_digest(target) == expected
+    except (ValueError, OSError, RuntimeError):
+        return False
 
 
 class AppUpdates:
@@ -102,6 +131,21 @@ class AppUpdates:
             return None
 
     def check(self, emit, stop):
+        for delay in (2, 8, None):
+            if stop.is_set():
+                return
+            try:
+                return self._check_once(emit, stop)
+            except (OSError, http.client.HTTPException) as exc:
+                if stop.is_set():
+                    return
+                if delay is None or not _retryable(exc):
+                    raise
+                emit(Update("app", "Mini Scanner", "checking", f"Connection interrupted · retrying in {delay} s"))
+                if stop.wait(delay):
+                    return
+
+    def _check_once(self, emit, stop):
         emit(Update("app", "Mini Scanner", "checking", "Checking GitHub for desktop updates"))
         release = newest_release()
         if not release or version(release["tag_name"][len(PREFIX):]) <= version(VERSION):
@@ -118,8 +162,14 @@ class AppUpdates:
         kind, _ = local
         asset = release_asset(APP_REPO, lambda _: asset_for(kind), release=release)
         self.root.mkdir(mode=0o700, exist_ok=True)
+        if self.root.is_symlink():
+            raise ValueError("The desktop update directory must be local.")
         previous = self.read_ready()
-        if previous and previous["asset"] == asset.digest and previous["kind"] == kind:
+        namespace = self.root / asset.digest
+        if namespace.is_symlink():
+            raise ValueError("An indirect desktop update directory cannot be used.")
+        if (previous and previous["asset"] == asset.digest and previous["kind"] == kind
+                and previous["version"] == build and _matches(payload_at(namespace, kind)[0], previous["tree"])):
             emit(Update("app", "Mini Scanner", "ready", f"Verified {build} · installs when Mini Scanner closes", 100, 100, link))
             return
         with tempfile.TemporaryDirectory(prefix=".stage-", dir=self.root) as temporary:
@@ -150,18 +200,16 @@ class AppUpdates:
                 status, _ = command(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(target)], stop)
                 if status:
                     raise ValueError("The macOS bundle failed signature verification.")
-            receipt = work / "probe.json"
-            status, _ = command([str(binary), "--update-probe", str(receipt)], stop, work=work, timeout=100)
-            if status or read_json(receipt, 1024) != {"version": build}:
-                raise ValueError("The desktop package failed its version probe.")
+            _probe(binary, build, work, stop)
             digest = tree_digest(target)
             if stop.is_set():
                 raise InterruptedError("Desktop update staging was cancelled.")
-            namespace = self.root / asset.digest
-            if namespace.exists():
-                if tree_digest(payload_at(namespace, kind)[0]) != digest:
-                    raise ValueError("An existing staged app has a different fingerprint.")
-            else:
+            if namespace.is_symlink():
+                raise ValueError("The desktop staging directory changed during verification.")
+            if namespace.exists() and not _matches(payload_at(namespace, kind)[0], digest):
+                # Only displace damaged cache after a fresh release has passed every check.
+                namespace.rename(work / "damaged")
+            if not namespace.exists():
                 staging.rename(namespace)
             write_json(self.root / "pending.json", {"asset": asset.digest, "tree": digest, "version": build, "kind": kind})
         emit(Update("app", "Mini Scanner", "ready", f"Verified {build} · installs when Mini Scanner closes", 100, 100, link))
@@ -203,13 +251,13 @@ class AppUpdates:
             return False
         record, executable, local = ready
         staged, binary = payload_at(self.root / record["asset"], local[0])
-        if tree_digest(staged) != record["tree"]:
+        if self.root.is_symlink() or staged.parent.is_symlink() or not _matches(staged, record["tree"]):
             raise ValueError("The staged update failed its integrity check.")
         parent = psutil.Process()
         job = {"ready": record, "target": str(executable), "old": sha256_file(executable, MAX_DOWNLOAD),
                "pid": parent.pid, "started": parent.create_time(), "restart": restart}
         write_json(self.root / "handoff.json", job)
-        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+        env = _restart_environment()
         detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS}
                   if sys.platform == "win32" else {"start_new_session": True})
         subprocess.Popen([str(binary), "--apply-app-update"], env=env, cwd=self.root, stdin=subprocess.DEVNULL,
@@ -244,14 +292,13 @@ def apply_staged(root):
         lock.setStaleLockTime(0)
         if not lock.tryLock(3000):
             raise ValueError("Mini Scanner is still open. The verified update will retry on exit.")
-        # The app that asked for a restart has closed. If the install fails
-        # from here on, the installed version is reopened in its place.
-        reopen = True
         try:
             executable = Path(job["target"])
             local = installation(executable)
             if not local or local[0] != kind or sha256_file(executable, MAX_DOWNLOAD) != job["old"]:
                 raise ValueError("The installed application changed since staging.")
+            # A failed upgrade may reopen only the original verified binary.
+            reopen = True
             target = local[1]
             work = Path(tempfile.mkdtemp(prefix=".angerona-update-", dir=target.parent))
             replacement, backup = work / target.name, work / ("old-" + target.name)
@@ -267,11 +314,20 @@ def apply_staged(root):
                 target.rename(backup)
                 try:
                     replacement.rename(target)
-                except OSError:
-                    backup.rename(target)
+                    # A move can change library resolution or trigger OS policy.
+                    # Keep the original until the installed binary proves it runs.
+                    _probe(executable, VERSION, work, stop)
+                except Exception:
+                    if target.exists() and not replacement.exists():
+                        target.rename(replacement)
+                    if not target.exists():
+                        backup.rename(target)
                     raise
+                reopen = False
             finally:
-                if not backup.exists() or target.exists():
+                # A failed restoration must leave the recovery copy available.
+                # Housekeeping failure cannot turn a verified install into failure.
+                if not reopen or not backup.exists():
                     shutil.rmtree(work, ignore_errors=True)
             (updater.root / "pending.json").unlink(missing_ok=True)
             write_json(updater.root / "result.json", {"version": VERSION, "status": "installed"})
@@ -283,11 +339,26 @@ def apply_staged(root):
     except (OSError, KeyError, ValueError, TypeError, RuntimeError, psutil.Error) as exc:
         try:
             write_json(updater.root / "result.json", {"version": VERSION, "status": "failed", "message": str(exc)[:250]})
-            if reopen and isinstance(job, dict) and job.get("restart") is True:
-                reopen_app(Path(job["target"]))
+        except OSError:
+            pass
+        try:
+            if (reopen and job.get("restart") is True
+                    and sha256_file(executable, MAX_DOWNLOAD) == job["old"]):
+                reopen_app(executable)
         except (OSError, KeyError, ValueError, TypeError):
             pass
         return 1
+
+
+def _restart_environment():
+    env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+    if sys.platform.startswith("linux"):
+        original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        if original is None:
+            env.pop("LD_LIBRARY_PATH", None)
+        else:
+            env["LD_LIBRARY_PATH"] = original
+    return env
 
 
 def reopen_app(executable):
@@ -296,5 +367,6 @@ def reopen_app(executable):
     if not local:
         return False
     args = ["/usr/bin/open", "-n", str(local[1])] if local[0] == "mac" else [str(executable)]
-    subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.Popen(args, env=_restart_environment(), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return True

@@ -998,24 +998,28 @@ def public_report(scanners, state, *, finished):
 
 def store_review(root, scanners, state):
     """Keep the most recent local review, including headless runs."""
-    from dataclasses import asdict
+    from dataclasses import fields
 
     from .storage import write_json
 
-    payload = {"schema": 1, "timestamp": time.time(), "scanners": [asdict(scanner) for scanner in scanners],
+    def encode(value):
+        # Serialize immutable records directly without deep-copying their trees.
+        if isinstance(value, (Scanner, Finding, FileIdentity)):
+            return {item.name: getattr(value, item.name) for item in fields(value)}
+        return str(value)
+
+    payload = {"schema": 1, "timestamp": time.time(), "scanners": list(scanners),
                "progress": {}}
     remaining = 550
     for key, progress in state.items():
         record = {field: getattr(progress, field) for field in ("state", "overall", "current", "task")}
         if progress.result:
             record["result"] = {"state": progress.result.state, "message": progress.result.message,
-                                "findings": [asdict(item) for item in progress.result.findings[:remaining]],
+                                "findings": progress.result.findings[:remaining],
                                 "report": progress.result.report if isinstance(progress.result.report, dict) else {}}
             remaining -= len(record["result"]["findings"])
         payload["progress"][key] = record
-    # File identities contain Path values. Preserve paths as strings on disk.
-    normalized = json.loads(json.dumps(payload, default=str))
-    write_json(root / "latest-review.json", normalized)
+    write_json(root / "latest-review.json", payload, default=encode)
 
 
 def load_review(root):

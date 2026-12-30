@@ -8,8 +8,9 @@ A desktop scanner for spyware, possible unauthorized mining, botnet indicators,
 bandwidth sharing and host security posture. Use it independently or alongside
 SpywareGuard. Hover over a control, scanner or finding for details.
 
-This guide describes `main`. The downloads link to the latest packaged release,
-which may have an earlier set of checks.
+**Version 1.3.0 on `main`** adds scheduled full scans, recovery from interrupted
+updates and broader local file checks. The links below follow the latest published
+release. Check the version on the release page before downloading.
 
 **[Download Mini Scanner](https://github.com/Ag3nt47/Angerona-Mini-Scanner/releases/latest)** ·
 **[AngeronaSuite](https://github.com/Ag3nt47/AngeronaSuite)**
@@ -45,6 +46,23 @@ scanner and collector as they report progress. A finished scan can still have
 findings or coverage gaps. Zero Breach shows the number of browser records
 checked during long scans. At the 45-minute limit it can preserve a partial
 report on macOS and Linux.
+
+## Set up hands-free scans
+
+In **Scan Center → Schedule**, choose **When Mini Scanner opens**, **Daily**
+or **Weekly**, then select **Save schedule**. Daily and weekly scans run when
+first due, then 24 hours or 7 days after a full scan starts. Missed intervals
+produce one catch-up scan. A manual or stopped full scan counts for the interval.
+
+The app waits for 30 seconds without input and defers while other work, a
+pending automatic restart, a dialog or a message draft needs attention.
+Scheduling starts off and runs while the desktop app is open. It creates no
+system service. **Tripwire** remains a separate five-minute check.
+
+A scheduled scan uses the same available scanners as **Run Scan**. If you
+configured an OSV lockfile, OSV receives dependency names and versions.
+Windows Defender can act under its own policy. Mini Scanner leaves response
+and system patch decisions to you.
 
 ## Scanners
 
@@ -229,9 +247,15 @@ seconds, Mini Scanner shows a ten-second countdown, restarts, installs the
 update and reopens. A click or key press postpones the restart, and it waits
 for a running scan, update or patch, an open dialog, or an unsent Signal
 draft. Each downloaded package gets one automatic restart. If installation
-fails, the installed version reopens and reports why. Turn **Install updates
+fails, Mini Scanner attempts to restore and reopen the original app only if
+its fingerprint still matches. Turn **Install updates
 automatically** off in **Tools & updates** to install on exit.
-**Restart to update** applies a verified update at any time. Source checkouts
+**Restart to update** applies a verified update once active work has finished
+and there is no unsent draft. Transient desktop update requests retry after
+2 and 8 seconds. A damaged staged copy is downloaded and verified again.
+A failed restart request keeps the current window open. After replacement,
+the updater checks that the app loads its desktop dependencies and reports
+the expected version before discarding the backup. Source checkouts
 or installs in protected folders display the release
 link for manual installation. Microsoft Defender follows Windows Security.
 
@@ -252,17 +276,33 @@ arguments and remote addresses. Other checks reuse process, listener and file in
 within each run. Tripwire uses at most two scan workers. A full scan uses up to
 eight. Cancelling a scan leaves a separately confirmed executable block active.
 
-Script Guard checks up to 128 files and Persistence Audit up to 384 launch
-definitions. Each limits reads to 256 KiB per file and 4 MiB overall. Short
+Script Guard checks up to 192 files and Persistence Audit up to 576 launch
+definitions. Each limits reads to 256 KiB per file and 6 MiB overall.
+These file counts and total byte limits increased by 50% from 1.2.3.
+Script Guard now checks 33 extensions, up from 22. The new review-only
+formats are `.jsx`, `.ts`, `.tsx`, `.mts`, `.cts`, `.vue`, `.svelte`, `.astro`,
+`.es6`, `.xhtml` and `.svg`. Original formats have first use of the budget.
+The new formats cannot trigger a block, a Tripwire alert or a removal action. Short
 samples can miss intermittent activity. Permissions, unsupported GPU telemetry,
 scan limits and unavailable lists can leave gaps. Use the scanner menus to see
 the scope before concluding that a threat is gone.
 
 Run `python -m scripts.benchmark_scans` from a source checkout with the
 runtime dependencies installed. It reports median elapsed time and parent
-CPU time over seven runs for synthetic rule packs, offscreen desktop updates
-and a short child process. These timings exclude full antivirus scans,
-screen painting and GPU performance.
+CPU time over seven runs for synthetic rule packs, offscreen desktop updates,
+a short child process, static checks and local report storage.
+
+| Synthetic workload | 1.2.3 | 1.3.0 | Throughput |
+| --- | ---: | ---: | ---: |
+| 120 scripts | 309.64 ms | 90.56 ms | 3.42× |
+| 300 launch definitions | 256.18 ms | 106.89 ms | 2.40× |
+| Save 550 local findings | 15.03 ms | 4.20 ms | 3.58× |
+
+These are medians from seven paired runs on Linux x64 with Python 3.12.
+The same fixtures ran on the previous code (`a699836`) and the new code after
+warm-up, alternating the order. Each static check found all 12 expected matches
+with no gaps. Timings exclude full antivirus scans, screen painting and GPU
+performance. Detection rates and whole-device scan times will vary.
 
 ## Storage and cleanup
 
