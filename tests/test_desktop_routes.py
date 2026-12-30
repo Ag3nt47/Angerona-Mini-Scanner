@@ -32,11 +32,18 @@ class DesktopRoutes(unittest.TestCase):
         window.resize(900, 640)
         window.show()
         self.app.processEvents()
+        window.centralWidget().layout().activate()
         brand = window.findChild(QLabel, "Brand")
         for control in (brand, window.watch.enabled, window.scan_schedule.button):
             self.assertTrue(control.isVisible())
             self.assertGreaterEqual(control.width(), control.minimumSizeHint().width(), control.text())
         self.assertLess(window.watch.enabled.geometry().right(), window.watch.status.geometry().left())
+        self.assertEqual(window.width(), 900)
+        # Some Windows font configurations require 168 pixels for the wordmark.
+        brand.setStyleSheet("font-size: 29px; letter-spacing: 4px;")
+        self.app.processEvents()
+        window.centralWidget().layout().activate()
+        self.assertGreaterEqual(brand.width(), brand.minimumSizeHint().width())
         self.assertEqual(window.width(), 900)
 
     def test_navigation_and_patch_preview_decline(self):

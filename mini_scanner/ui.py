@@ -219,7 +219,10 @@ class MiniWindow(QMainWindow):
         side = QWidget()
         side.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         side.setObjectName("MiniSidebar")
-        side.setFixedWidth(207)
+        # Reserve the standard width, but let Qt's font and layout metrics
+        # expand the sidebar when the platform needs a wider wordmark.
+        side.setMinimumWidth(207)
+        side.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(side)
         layout.setContentsMargins(17, 25, 17, 19)
         layout.setSpacing(7)
